@@ -16,6 +16,7 @@ class FirebaseSocialRepository(
 ) {
     private val usersCollection = db.collection("users")
     private val wishesCollection = db.collection("wishes")
+    private val reportsCollection = db.collection("reports")
 
     // 1. 팔로우 / 언팔로우 토글 (양쪽 사용자 배열 트랜잭션 동기화)
     suspend fun toggleFollow(currentUserId: String, targetUserId: String): Result<Boolean> {
@@ -65,7 +66,6 @@ class FirebaseSocialRepository(
                 return Result.success(emptyList())
             }
 
-            // Firestore whereIn은 한 번에 최대 30개까지 지원하므로 30개씩 끊어서 조회
             val resultList = mutableListOf<UserDto>()
             userIds.chunked(30).forEach { chunk ->
                 val snapshot = usersCollection
@@ -101,15 +101,21 @@ class FirebaseSocialRepository(
         awaitClose { listener.remove() }
     }
 
-    // 4. 구매 확정 및 별점/후기 등록 (추가 보너스 포인트 지급 옵션 포함)
+    // 4. 구매 확정(BOUGHT / NOT_BOUGHT) 및 별점/후기 등록
     suspend fun completePurchaseReview(
         wishId: String,
         authorId: String,
         satisfactionRating: Float,
         purchaseReview: String,
-        bonusPoints: Int = 15
+        bonusPoints: Int = 15,
+        finalStatus: String = "BOUGHT"
     ): Result<Int> {
         return try {
+            val normalizedStatus = finalStatus.trim().uppercase()
+            require(normalizedStatus == "BOUGHT" || normalizedStatus == "NOT_BOUGHT") {
+                "최종 상태값은 BOUGHT 또는 NOT_BOUGHT여야 합니다."
+            }
+
             val wishRef = wishesCollection.document(wishId)
             val userRef = usersCollection.document(authorId)
             val historyRef = userRef.collection("pointHistory").document()
@@ -123,7 +129,7 @@ class FirebaseSocialRepository(
                 transaction.update(
                     wishRef,
                     mapOf(
-                        "status" to "COMPLETED",
+                        "status" to normalizedStatus,
                         "satisfactionRating" to satisfactionRating,
                         "purchaseReview" to purchaseReview.trim()
                     )
@@ -176,6 +182,73 @@ class FirebaseSocialRepository(
                 .update("isRead", true)
                 .await()
             Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // 7. 게시글 숨김 처리 (내 피드에서만 제외)
+    suspend fun hideWish(userId: String, wishId: String): Result<Unit> {
+        return try {
+            usersCollection
+                .document(userId)
+                .collection("hiddenWishes")
+                .document(wishId)
+                .set(
+                    mapOf(
+                        "wishId" to wishId,
+                        "hiddenAt" to System.currentTimeMillis()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // 8. 게시글 숨김 해제
+    suspend fun unhideWish(userId: String, wishId: String): Result<Unit> {
+        return try {
+            usersCollection
+                .document(userId)
+                .collection("hiddenWishes")
+                .document(wishId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // 9. 게시글/댓글 신고 접수
+    suspend fun reportTarget(
+        reporterId: String,
+        targetType: String,
+        targetId: String,
+        wishId: String = "",
+        reason: String
+    ): Result<String> {
+        return try {
+            val trimmedReason = reason.trim()
+            require(trimmedReason.isNotEmpty()) { "신고 사유를 입력해 주세요." }
+
+            val reportRef = reportsCollection.document()
+            reportRef.set(
+                mapOf(
+                    "reportId" to reportRef.id,
+                    "reporterId" to reporterId,
+                    "targetType" to targetType.trim().uppercase(),
+                    "targetId" to targetId,
+                    "wishId" to wishId,
+                    "reason" to trimmedReason,
+                    "status" to "PENDING",
+                    "createdAt" to System.currentTimeMillis()
+                )
+            ).await()
+
+            Result.success(reportRef.id)
         } catch (e: Exception) {
             Result.failure(e)
         }

@@ -1,6 +1,8 @@
 package com.example.buyorbye.data.model
 
 import com.example.buyorbye.data.feed.FeedScope
+import com.example.buyorbye.data.feed.PurchaseReview
+import com.example.buyorbye.data.feed.PurchaseStatus
 import com.example.buyorbye.data.feed.VoteChoice
 import com.example.buyorbye.data.feed.Wish
 import com.example.buyorbye.data.feed.WishCardVariant
@@ -37,7 +39,9 @@ fun WishDto.toWish(
         description = description,
         photoUriStrings = resolvedPhotos,
         localVote = localVote,
-        authorUserId = authorId.ifBlank { null }
+        authorUserId = authorId.ifBlank { null },
+        aiCommentSummary = aiCommentSummary,
+        aiSummaryUpdatedAt = if (aiSummaryUpdatedAt > 0L) Instant.ofEpochMilli(aiSummaryUpdatedAt) else null
     )
 }
 
@@ -72,6 +76,8 @@ fun Wish.toWishDto(
         status = status,
         satisfactionRating = satisfactionRating,
         purchaseReview = purchaseReview,
+        aiCommentSummary = aiCommentSummary,
+        aiSummaryUpdatedAt = aiSummaryUpdatedAt?.toEpochMilli() ?: 0L,
         createdAt = createdAt.toEpochMilli()
     )
 }
@@ -138,6 +144,29 @@ fun DocumentSnapshot.toWishCommentOrNull(
 
 fun VoteDto.toVoteChoiceOrNull(): VoteChoice? = parseVoteChoice(choice)
 
+fun WishDto.toPurchaseStatus(): PurchaseStatus = parsePurchaseStatus(status)
+
+/** Returns null while the wish is still in voting, so only posted results become reviews. */
+fun WishDto.toPurchaseReviewOrNull(): PurchaseReview? {
+    val purchaseStatus = toPurchaseStatus()
+    if (purchaseStatus == PurchaseStatus.Voting) return null
+    return PurchaseReview(
+        wishId = wishId,
+        productName = title,
+        status = purchaseStatus,
+        satisfactionRating = satisfactionRating,
+        review = purchaseReview
+    )
+}
+
+fun parsePurchaseStatus(raw: String): PurchaseStatus {
+    return when (raw.trim().uppercase()) {
+        "BOUGHT" -> PurchaseStatus.Bought
+        "NOT_BOUGHT" -> PurchaseStatus.NotBought
+        else -> PurchaseStatus.Voting
+    }
+}
+
 fun VoteChoice.toVoteDto(
     userId: String,
     createdAt: Long = System.currentTimeMillis()
@@ -187,7 +216,7 @@ private fun WishCategory.toDtoCategory(): String {
     }
 }
 
-private fun parseVoteChoice(raw: String): VoteChoice? {
+fun parseVoteChoice(raw: String): VoteChoice? {
     return when (raw.trim().uppercase()) {
         "BUY" -> VoteChoice.Buy
         "BYE" -> VoteChoice.Bye
@@ -195,7 +224,7 @@ private fun parseVoteChoice(raw: String): VoteChoice? {
     }
 }
 
-private fun VoteChoice.toDtoChoice(): String {
+fun VoteChoice.toDtoChoice(): String {
     return when (this) {
         VoteChoice.Buy -> "BUY"
         VoteChoice.Bye -> "BYE"

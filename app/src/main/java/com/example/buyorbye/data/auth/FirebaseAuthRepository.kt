@@ -33,7 +33,7 @@ class FirebaseAuthRepository(
         return try {
             val authResult = auth.createUserWithEmailAndPassword(email, password).await()
             val firebaseUser = authResult.user
-                ?: return Result.failure(Exception("회원가입 후 사용자 정보를 가져올 수 없습니다."))
+                ?: return Result.failure(Exception("Could not load the user after sign up."))
 
             val newUser = UserDto(
                 uid = firebaseUser.uid,
@@ -52,7 +52,7 @@ class FirebaseAuthRepository(
             val welcomeHistory = PointHistoryDto(
                 historyId = historyRef.id,
                 amount = 100,
-                reason = "회원가입 축하 포인트"
+                reason = "Sign-up welcome bonus"
             )
             batch.set(historyRef, welcomeHistory)
 
@@ -68,11 +68,11 @@ class FirebaseAuthRepository(
         return try {
             val authResult = auth.signInWithEmailAndPassword(email, password).await()
             val uid = authResult.user?.uid
-                ?: return Result.failure(Exception("로그인에 실패했습니다."))
+                ?: return Result.failure(Exception("Sign in failed."))
 
             val userSnapshot = usersCollection.document(uid).get().await()
             val userDto = userSnapshot.toObject(UserDto::class.java)
-                ?: return Result.failure(Exception("사용자 프로필 데이터가 존재하지 않습니다."))
+                ?: return Result.failure(Exception("User profile not found."))
 
             Result.success(userDto)
         } catch (e: Exception) {
@@ -86,18 +86,19 @@ class FirebaseAuthRepository(
             val credential = GoogleAuthProvider.getCredential(idToken, null)
             val authResult = auth.signInWithCredential(credential).await()
             val firebaseUser = authResult.user
-                ?: return Result.failure(Exception("구글 로그인에 실패했습니다."))
+                ?: return Result.failure(Exception("Google sign in failed."))
 
             val userRef = usersCollection.document(firebaseUser.uid)
             val snapshot = userRef.get().await()
 
             val userDto = if (snapshot.exists()) {
-                snapshot.toObject(UserDto::class.java)!!
+                snapshot.toObject(UserDto::class.java)
+                    ?: return Result.failure(Exception("User profile not found."))
             } else {
                 // 최초 소셜 로그인 시 신규 유저 문서 + 축하 포인트 생성
                 val defaultNickname = firebaseUser.displayName
                     ?: firebaseUser.email?.substringBefore("@")
-                    ?: "유저_${firebaseUser.uid.take(5)}"
+                    ?: "User_${firebaseUser.uid.take(5)}"
 
                 val newUser = UserDto(
                     uid = firebaseUser.uid,
@@ -116,7 +117,7 @@ class FirebaseAuthRepository(
                     PointHistoryDto(
                         historyId = historyRef.id,
                         amount = 100,
-                        reason = "회원가입 축하 포인트"
+                        reason = "Sign-up welcome bonus"
                     )
                 )
                 batch.commit().await()
@@ -137,7 +138,7 @@ class FirebaseAuthRepository(
     // 5. FCM 토큰 업데이트 (로그인 직후 호출하여 푸시 알림 수신 대상 등록)
     suspend fun updateFcmToken(token: String): Result<Unit> {
         return try {
-            val uid = getCurrentUserId() ?: return Result.failure(Exception("로그인 상태가 아닙니다."))
+            val uid = getCurrentUserId() ?: return Result.failure(Exception("You are not signed in."))
             usersCollection.document(uid).update("fcmToken", token).await()
             Result.success(Unit)
         } catch (e: Exception) {

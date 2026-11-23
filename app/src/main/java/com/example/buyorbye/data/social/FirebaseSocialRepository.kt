@@ -1,8 +1,16 @@
 package com.example.buyorbye.data.social
 
+import com.example.buyorbye.data.feed.PurchaseStatus
+import com.example.buyorbye.data.feed.buildResultAlertMessage
 import com.example.buyorbye.data.model.AlertDto
+import com.example.buyorbye.data.model.AlertType
 import com.example.buyorbye.data.model.PointHistoryDto
 import com.example.buyorbye.data.model.UserDto
+import com.example.buyorbye.data.model.VoteDto
+import com.example.buyorbye.data.model.WishDto
+import com.example.buyorbye.data.model.parsePurchaseStatus
+import com.example.buyorbye.data.model.toDtoChoice
+import com.example.buyorbye.data.model.toVoteChoiceOrNull
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
@@ -21,7 +29,7 @@ class FirebaseSocialRepository(
     // 1. 팔로우 / 언팔로우 토글 (양쪽 사용자 배열 트랜잭션 동기화)
     suspend fun toggleFollow(currentUserId: String, targetUserId: String): Result<Boolean> {
         return try {
-            require(currentUserId != targetUserId) { "자기 자신을 팔로우할 수 없습니다." }
+            require(currentUserId != targetUserId) { "You cannot follow yourself." }
 
             val currentUserRef = usersCollection.document(currentUserId)
             val targetUserRef = usersCollection.document(targetUserId)
@@ -32,9 +40,9 @@ class FirebaseSocialRepository(
                 val targetSnap = transaction.get(targetUserRef)
 
                 val currentUser = currentSnap.toObject(UserDto::class.java)
-                    ?: throw IllegalStateException("현재 사용자 정보를 찾을 수 없습니다.")
+                    ?: throw IllegalStateException("Current user profile not found.")
                 val targetUser = targetSnap.toObject(UserDto::class.java)
-                    ?: throw IllegalStateException("대상 사용자 정보를 찾을 수 없습니다.")
+                    ?: throw IllegalStateException("Target user profile not found.")
 
                 val myFollowing = currentUser.followingIds.toMutableList()
                 val theirFollowers = targetUser.followerIds.toMutableList()
@@ -101,7 +109,13 @@ class FirebaseSocialRepository(
         awaitClose { listener.remove() }
     }
 
-    // 4. 구매 확정(BOUGHT / NOT_BOUGHT) 및 별점/후기 등록
+    /**
+     * 4. 구매 확정(BOUGHT / NOT_BOUGHT) 및 별점/후기 등록
+     * - 작성자 본인만 등록 가능
+     * - 최초 등록 시에만 보너스 포인트 적립 + 투표 참여자 전원에게 RESULT 알림 생성 (이후 호출은 후기 수정)
+     *
+     * @return 이번 호출로 적립된 포인트 (수정 시 0)
+     */
     suspend fun completePurchaseReview(
         wishId: String,
         authorId: String,
@@ -113,40 +127,85 @@ class FirebaseSocialRepository(
         return try {
             val normalizedStatus = finalStatus.trim().uppercase()
             require(normalizedStatus == "BOUGHT" || normalizedStatus == "NOT_BOUGHT") {
-                "최종 상태값은 BOUGHT 또는 NOT_BOUGHT여야 합니다."
+                "Final status must be BOUGHT or NOT_BOUGHT."
             }
 
             val wishRef = wishesCollection.document(wishId)
             val userRef = usersCollection.document(authorId)
             val historyRef = userRef.collection("pointHistory").document()
 
-            db.runTransaction { transaction ->
+            // 트랜잭션 안에서는 쿼리를 실행할 수 없으므로 투표자 목록은 미리 조회한다.
+            val voters = wishRef.collection("votes").get().await().documents.mapNotNull { doc ->
+                val vote = doc.toObject(VoteDto::class.java) ?: return@mapNotNull null
+                val voterId = vote.userId.ifBlank { doc.id }
+                val choice = vote.toVoteChoiceOrNull() ?: return@mapNotNull null
+                voterId to choice
+            }
+
+            val earned = db.runTransaction { transaction ->
                 val wishSnap = transaction.get(wishRef)
-                if (!wishSnap.exists()) {
-                    throw IllegalStateException("위시리스트를 찾을 수 없습니다.")
+                val wish = wishSnap.toObject(WishDto::class.java)
+                    ?: throw IllegalStateException("Wish not found.")
+
+                if (wish.authorId != authorId) {
+                    throw IllegalStateException("Only the author can post the purchase result.")
                 }
+
+                val isFirstResult = parsePurchaseStatus(wish.status) == PurchaseStatus.Voting
+                val trimmedReview = purchaseReview.trim()
+                val now = System.currentTimeMillis()
 
                 transaction.update(
                     wishRef,
                     mapOf(
                         "status" to normalizedStatus,
                         "satisfactionRating" to satisfactionRating,
-                        "purchaseReview" to purchaseReview.trim()
+                        "purchaseReview" to trimmedReview
                     )
                 )
 
-                if (bonusPoints > 0) {
+                if (!isFirstResult) return@runTransaction 0
+
+                val earnedPoints = bonusPoints.coerceAtLeast(0)
+                if (earnedPoints > 0) {
                     val historyDto = PointHistoryDto(
                         historyId = historyRef.id,
-                        amount = bonusPoints,
-                        reason = "구매 후기 작성 보너스"
+                        amount = earnedPoints,
+                        reason = "Purchase review bonus"
                     )
-                    transaction.update(userRef, "points", FieldValue.increment(bonusPoints.toLong()))
+                    transaction.update(userRef, "points", FieldValue.increment(earnedPoints.toLong()))
                     transaction.set(historyRef, historyDto)
                 }
+
+                val authorNickname = wish.authorNickname.ifBlank { "Anonymous" }
+                voters
+                    .filter { (voterId, _) -> voterId != authorId }
+                    .forEach { (voterId, choice) ->
+                        val alertRef = usersCollection.document(voterId).collection("alerts").document()
+                        transaction.set(
+                            alertRef,
+                            AlertDto(
+                                alertId = alertRef.id,
+                                targetUserId = voterId,
+                                type = AlertType.RESULT,
+                                actorId = authorId,
+                                actorNickname = authorNickname,
+                                wishId = wishId,
+                                wishTitle = wish.title,
+                                message = buildResultAlertMessage(authorNickname, wish.title),
+                                voterChoice = choice.toDtoChoice(),
+                                resultStatus = normalizedStatus,
+                                satisfactionRating = satisfactionRating,
+                                purchaseReview = trimmedReview,
+                                createdAt = now
+                            )
+                        )
+                    }
+
+                earnedPoints
             }.await()
 
-            Result.success(bonusPoints)
+            Result.success(earned)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -232,7 +291,7 @@ class FirebaseSocialRepository(
     ): Result<String> {
         return try {
             val trimmedReason = reason.trim()
-            require(trimmedReason.isNotEmpty()) { "신고 사유를 입력해 주세요." }
+            require(trimmedReason.isNotEmpty()) { "Please enter a reason for the report." }
 
             val reportRef = reportsCollection.document()
             reportRef.set(

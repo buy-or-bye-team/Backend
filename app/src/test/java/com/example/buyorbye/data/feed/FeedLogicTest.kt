@@ -1,0 +1,149 @@
+package com.example.buyorbye.data.feed
+
+import com.example.buyorbye.data.model.CommentDto
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FeedLogicTest {
+
+    // --- Vote switch count calculation ---
+
+    @Test
+    fun `first Buy vote adds one buy`() {
+        val delta = computeVoteDelta(previous = null, next = VoteChoice.Buy)
+        assertEquals(VoteDelta(buyDelta = 1, byeDelta = 0, isFirstVote = true), delta)
+    }
+
+    @Test
+    fun `first Bye vote adds one bye`() {
+        val delta = computeVoteDelta(previous = null, next = VoteChoice.Bye)
+        assertEquals(VoteDelta(buyDelta = 0, byeDelta = 1, isFirstVote = true), delta)
+    }
+
+    @Test
+    fun `switching Buy to Bye moves one vote`() {
+        val delta = computeVoteDelta(previous = VoteChoice.Buy, next = VoteChoice.Bye)
+        assertEquals(VoteDelta(buyDelta = -1, byeDelta = 1, isFirstVote = false), delta)
+        assertEquals(61 to 39, applyVoteDelta(62, 38, delta))
+    }
+
+    @Test
+    fun `switching Bye to Buy moves one vote`() {
+        val delta = computeVoteDelta(previous = VoteChoice.Bye, next = VoteChoice.Buy)
+        assertEquals(VoteDelta(buyDelta = 1, byeDelta = -1, isFirstVote = false), delta)
+        assertEquals(63 to 37, applyVoteDelta(62, 38, delta))
+    }
+
+    @Test
+    fun `voting the same choice again is a no-op`() {
+        val delta = computeVoteDelta(previous = VoteChoice.Buy, next = VoteChoice.Buy)
+        assertTrue(delta.isNoOp)
+        assertFalse(delta.isFirstVote)
+        assertEquals(62 to 38, applyVoteDelta(62, 38, delta))
+    }
+
+    @Test
+    fun `counts never go below zero`() {
+        val delta = computeVoteDelta(previous = VoteChoice.Buy, next = VoteChoice.Bye)
+        assertEquals(0 to 1, applyVoteDelta(0, 0, delta))
+    }
+
+    @Test
+    fun `switch back and forth keeps the total unchanged`() {
+        var counts = applyVoteDelta(10, 10, computeVoteDelta(null, VoteChoice.Buy))
+        counts = applyVoteDelta(counts.first, counts.second, computeVoteDelta(VoteChoice.Buy, VoteChoice.Bye))
+        counts = applyVoteDelta(counts.first, counts.second, computeVoteDelta(VoteChoice.Bye, VoteChoice.Buy))
+        assertEquals(11 to 10, counts)
+    }
+
+    // --- Points: only the first vote is rewarded ---
+
+    @Test
+    fun `first vote earns reward and comment bonus`() {
+        val first = computeVoteDelta(null, VoteChoice.Buy)
+        assertEquals(10, votePointsFor(first, hasComment = false, voteRewardPoints = 10, commentBonusPoints = 10))
+        assertEquals(20, votePointsFor(first, hasComment = true, voteRewardPoints = 10, commentBonusPoints = 10))
+    }
+
+    @Test
+    fun `switching or repeating a vote earns nothing`() {
+        val switch = computeVoteDelta(VoteChoice.Buy, VoteChoice.Bye)
+        val same = computeVoteDelta(VoteChoice.Bye, VoteChoice.Bye)
+        assertEquals(0, votePointsFor(switch, hasComment = true, voteRewardPoints = 10, commentBonusPoints = 10))
+        assertEquals(0, votePointsFor(same, hasComment = false, voteRewardPoints = 10, commentBonusPoints = 10))
+    }
+
+    // --- Deadline ---
+
+    @Test
+    fun `voting closes at the deadline`() {
+        assertFalse(isVotingClosed(deadlineMillis = 1_000L, nowMillis = 999L))
+        assertTrue(isVotingClosed(deadlineMillis = 1_000L, nowMillis = 1_000L))
+        assertTrue(isVotingClosed(deadlineMillis = 1_000L, nowMillis = 5_000L))
+    }
+
+    @Test
+    fun `no deadline never closes`() {
+        assertFalse(isVotingClosed(deadlineMillis = 0L, nowMillis = Long.MAX_VALUE))
+    }
+
+    // --- Alerts ---
+
+    @Test
+    fun `vote match follows the purchase result`() {
+        assertTrue(isVoteMatch(VoteChoice.Buy, PurchaseStatus.Bought))
+        assertTrue(isVoteMatch(VoteChoice.Bye, PurchaseStatus.NotBought))
+        assertFalse(isVoteMatch(VoteChoice.Bye, PurchaseStatus.Bought))
+        assertFalse(isVoteMatch(VoteChoice.Buy, PurchaseStatus.Voting))
+    }
+
+    @Test
+    fun `alert messages match the frontend copy`() {
+        assertEquals("@jisoo voted Buy on your wish", buildVoteAlertMessage("jisoo", VoteChoice.Buy))
+        assertEquals("@jisoo voted Bye on your wish", buildVoteAlertMessage("@jisoo", VoteChoice.Bye))
+        assertEquals(
+            "@mina posted the result for AirPods Pro (2nd gen)",
+            buildResultAlertMessage("mina", "AirPods Pro (2nd gen)")
+        )
+    }
+
+    // --- AI comment summary stub ---
+
+    @Test
+    fun `summary cache is fresh only when newer than the latest comment`() {
+        assertTrue(isCommentSummaryFresh("Summary", summaryUpdatedAt = 200L, latestCommentAt = 100L))
+        assertFalse(isCommentSummaryFresh("Summary", summaryUpdatedAt = 100L, latestCommentAt = 200L))
+        assertFalse(isCommentSummaryFresh("", summaryUpdatedAt = 200L, latestCommentAt = 100L))
+        assertFalse(isCommentSummaryFresh("Summary", summaryUpdatedAt = 0L, latestCommentAt = 0L))
+    }
+
+    @Test
+    fun `stub summary with no comments returns the empty message`() {
+        assertEquals(StubCommentSummarizer.EMPTY_SUMMARY, StubCommentSummarizer.buildStubSummary(emptyList()))
+    }
+
+    @Test
+    fun `stub summary counts votes and quotes the latest comment`() {
+        val comments = listOf(
+            CommentDto(content = "You will use them daily.", voteChoice = "BUY", createdAt = 1L),
+            CommentDto(content = "Do you already have a pair?", voteChoice = "BYE", createdAt = 3L),
+            CommentDto(content = "Go for it", voteChoice = "BUY", createdAt = 2L)
+        )
+
+        val summary = runBlocking { StubCommentSummarizer.summarize("AirPods", comments) }
+
+        assertEquals("3 comments (Buy 2 · Bye 1). Latest: \"Do you already have a pair?\"", summary)
+    }
+
+    @Test
+    fun `stub summary truncates long comments`() {
+        val longText = "a".repeat(120)
+        val summary = StubCommentSummarizer.buildStubSummary(listOf(CommentDto(content = longText, createdAt = 1L)))
+
+        assertTrue(summary.startsWith("1 comment (Buy 0 · Bye 0). Latest: \""))
+        assertTrue(summary.endsWith("...\""))
+    }
+}

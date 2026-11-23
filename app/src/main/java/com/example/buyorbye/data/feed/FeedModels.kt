@@ -44,7 +44,9 @@ data class Wish(
     val description: String = "",
     val photoUriStrings: List<String> = emptyList(),
     val localVote: VoteChoice? = null,
-    val authorUserId: String? = null
+    val authorUserId: String? = null,
+    val aiCommentSummary: String = "",
+    val aiSummaryUpdatedAt: Instant? = null
 ) {
     val totalVotes: Long
         get() = buyVotes.toLong() + byeVotes.toLong()
@@ -56,4 +58,42 @@ data class WishComment(
     val authorNickname: String,
     val content: String,
     val isOwnedByCurrentUser: Boolean = false
+)
+
+enum class FeedSortOption {
+    EndingSoon,
+    Newest,
+    MostVotes,
+    FewestVotes,
+    PriceHighToLow,
+    PriceLowToHigh
+}
+
+enum class PurchaseStatus {
+    Voting,
+    Bought,
+    NotBought
+}
+
+/** A comment written by the current user, paired with the wish it belongs to (My comments screen). */
+data class OwnedComment(
+    val commentId: String,
+    val wish: Wish,
+    val content: String,
+    val createdAt: Instant
+)
+
+/** A wish whose author has posted the final purchase result. */
+data class PurchaseReview(
+    val wishId: String,
+    val productName: String,
+    val status: PurchaseStatus,
+    val satisfactionRating: Float,
+    val review: String
+)
+
+/** Data for a user profile screen: their wishes and their posted purchase reviews. */
+data class UserWishesAndReviews(
+    val wishes: List<Wish>,
+    val reviews: List<PurchaseReview>
 )

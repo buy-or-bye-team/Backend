@@ -14,14 +14,20 @@ fun WishDto.toWish(
     currentUserId: String? = null,
     localVote: VoteChoice? = null
 ): Wish {
+    val resolvedPhotos = when {
+        imageUrls.isNotEmpty() -> imageUrls.filter { it.isNotBlank() }.take(5)
+        imageUrl.isNotBlank() -> listOf(imageUrl)
+        else -> emptyList()
+    }
+
     return Wish(
         id = wishId,
-        authorNickname = authorNickname.ifBlank { "익명" },
+        authorNickname = authorNickname.ifBlank { "Anonymous" },
         scope = parseFeedScope(visibility),
         category = parseWishCategory(category),
         title = title,
         priceMinorUnits = price.roundToLong(),
-        currencyCode = "KRW",
+        currencyCode = currencyCode.ifBlank { "USD" },
         commentCount = commentCount,
         buyVotes = buyCount,
         byeVotes = byeCount,
@@ -29,7 +35,7 @@ fun WishDto.toWish(
         endsAt = if (deadlineMillis > 0L) Instant.ofEpochMilli(deadlineMillis) else null,
         cardVariant = if (isUrgent) WishCardVariant.AccentContrast else WishCardVariant.SoftDualTone,
         description = description,
-        photoUriStrings = if (imageUrl.isNotBlank()) listOf(imageUrl) else emptyList(),
+        photoUriStrings = resolvedPhotos,
         localVote = localVote,
         authorUserId = authorId.ifBlank { null }
     )
@@ -42,6 +48,8 @@ fun Wish.toWishDto(
     satisfactionRating: Float = 0f,
     purchaseReview: String = ""
 ): WishDto {
+    val limitedPhotos = photoUriStrings.filter { it.isNotBlank() }.take(5)
+
     return WishDto(
         wishId = id,
         authorId = authorUserId.orEmpty(),
@@ -49,9 +57,11 @@ fun Wish.toWishDto(
         authorProfileUrl = authorProfileUrl,
         title = title,
         price = priceMinorUnits.toDouble(),
+        currencyCode = currencyCode.ifBlank { "USD" },
         category = category.toDtoCategory(),
         description = description,
-        imageUrl = photoUriStrings.firstOrNull().orEmpty(),
+        imageUrl = limitedPhotos.firstOrNull().orEmpty(),
+        imageUrls = limitedPhotos,
         visibility = scope.toDtoVisibility(),
         isUrgent = cardVariant == WishCardVariant.AccentContrast,
         deadlineMillis = endsAt?.toEpochMilli() ?: 0L,
@@ -85,7 +95,7 @@ fun CommentDto.toWishComment(
     return WishComment(
         id = commentId,
         wishId = wishId,
-        authorNickname = authorNickname.ifBlank { "익명" },
+        authorNickname = authorNickname.ifBlank { "Anonymous" },
         content = content,
         isOwnedByCurrentUser = currentUserId != null && authorId == currentUserId
     )
@@ -167,13 +177,13 @@ private fun parseWishCategory(raw: String): WishCategory {
 
 private fun WishCategory.toDtoCategory(): String {
     return when (this) {
-        WishCategory.Electronics -> "전자"
-        WishCategory.Beauty -> "화장품"
-        WishCategory.Fashion -> "옷"
-        WishCategory.Home -> "인테리어"
-        WishCategory.Food -> "음식"
-        WishCategory.Hobby -> "취미"
-        WishCategory.Other -> "그외"
+        WishCategory.Electronics -> "Electronics"
+        WishCategory.Beauty -> "Beauty"
+        WishCategory.Fashion -> "Fashion"
+        WishCategory.Home -> "Home"
+        WishCategory.Food -> "Food"
+        WishCategory.Hobby -> "Hobby"
+        WishCategory.Other -> "Other"
     }
 }
 

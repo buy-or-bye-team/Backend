@@ -11,3 +11,10 @@ data class UserDto(
     val fcmToken: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
+
+/** nicknames/{nicknameKey}: reserves a nickname (case-insensitive) for a single user. */
+data class NicknameDto(
+    val uid: String = "",
+    val nickname: String = "", // Display form as entered by the user
+    val createdAt: Long = System.currentTimeMillis()
+)

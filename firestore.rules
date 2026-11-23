@@ -15,13 +15,59 @@ service cloud.firestore {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
     }
 
+    // Must match NicknamePolicy.toKey() in the app: trim + lowercase.
+    function nicknameKey(nickname) {
+      return nickname.trim().lower();
+    }
+
+    function nicknamePath(key) {
+      return /databases/$(database)/documents/nicknames/$(key);
+    }
+
+    // After this request, nicknames/{key(nickname)} must be reserved by uid.
+    function reservesNickname(uid, nickname) {
+      return getAfter(nicknamePath(nicknameKey(nickname))).data.uid == uid;
+    }
+
+    // The old key is released (or was never ours, e.g. legacy accounts) unless it is the same key.
+    function releasesOldNickname(uid, oldNickname, newNickname) {
+      return nicknameKey(oldNickname).size() == 0
+        || nicknameKey(oldNickname) == nicknameKey(newNickname)
+        || !existsAfter(nicknamePath(nicknameKey(oldNickname)))
+        || getAfter(nicknamePath(nicknameKey(oldNickname))).data.uid != uid;
+    }
+
+    // ---------- nicknames (case-insensitive nickname reservations) ----------
+    match /nicknames/{key} {
+      // Single-doc lookups are public so the sign-up screen can check availability
+      // before the user is signed in. Listing is blocked so nicknames cannot be enumerated.
+      allow get: if true;
+      allow list: if false;
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && key == nicknameKey(request.resource.data.nickname);
+      allow update: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && key == nicknameKey(request.resource.data.nickname);
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
     // ---------- users ----------
     match /users/{uid} {
       allow read: if signedIn();
-      allow create: if isUser(uid) && request.resource.data.uid == uid;
+      allow create: if isUser(uid)
+        && request.resource.data.uid == uid
+        && reservesNickname(uid, request.resource.data.nickname);
       // Owner may update their own profile (points, followingIds, fcmToken, ...).
+      // A nickname change must reserve the new key and release the old one in the same commit.
       // Other users may only touch followerIds (toggleFollow updates both sides).
-      allow update: if isUser(uid) || (signedIn() && changedOnly(['followerIds']));
+      allow update: if (isUser(uid) && (
+          request.resource.data.nickname == resource.data.nickname
+          || (reservesNickname(uid, request.resource.data.nickname)
+              && releasesOldNickname(uid, resource.data.nickname, request.resource.data.nickname))
+        ))
+        || (signedIn() && changedOnly(['followerIds']));
       allow delete: if false;
 
       match /pointHistory/{historyId} {

@@ -163,4 +163,17 @@ class FirebaseAuthRepository(
         }
         awaitClose { listener.remove() }
     }
+
+    suspend fun checkNickname(nickname: String): Result<Boolean> {
+        return runCatching {
+            val trimmed = nickname.trim()
+            require(trimmed.length in 2..10) { "Nickname must be 2 to 10 characters." }
+            val snapshot = db.collection("users")
+                .whereEqualTo("nickname", trimmed)
+                .limit(1)
+                .get()
+                .await()
+            snapshot.isEmpty
+        }
+    }
 }

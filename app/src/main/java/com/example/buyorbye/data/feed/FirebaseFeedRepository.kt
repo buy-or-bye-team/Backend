@@ -525,4 +525,83 @@ class FirebaseFeedRepository(
 
         awaitClose { listener.remove() }
     }
+
+    suspend fun voteWish(
+        wishId: String,
+        voterId: String,
+        newChoice: VoteChoice
+    ): Result<Unit> = runCatching {
+        val wishRef = wishesCollection.document(wishId)
+        val voteRef = wishRef.collection("votes").document(voterId)
+        val userVoteRef = usersCollection.document(voterId).collection("userVotes").document(wishId)
+
+        db.runTransaction { tx ->
+            val wishSnap = tx.get(wishRef)
+            require(wishSnap.exists()) { "Wish not found." }
+
+            val voteSnap = tx.get(voteRef)
+            val prevChoiceStr = if (voteSnap.exists()) voteSnap.getString("choice") else null
+            val isSameChoice = prevChoiceStr != null && prevChoiceStr.equals(newChoice.name, ignoreCase = true)
+            if (isSameChoice) {
+                return@runTransaction
+            }
+
+            var buyDelta = 0L
+            var byeDelta = 0L
+
+            if (prevChoiceStr != null) {
+                if (prevChoiceStr.equals("BUY", ignoreCase = true)) {
+                    buyDelta -= 1L
+                } else if (prevChoiceStr.equals("BYE", ignoreCase = true)) {
+                    byeDelta -= 1L
+                }
+            }
+
+            if (newChoice.name.equals("BUY", ignoreCase = true)) {
+                buyDelta += 1L
+            } else if (newChoice.name.equals("BYE", ignoreCase = true)) {
+                byeDelta += 1L
+            }
+
+            val now = System.currentTimeMillis()
+            val voteData = mapOf(
+                "userId" to voterId,
+                "choice" to newChoice.name.uppercase(),
+                "updatedAt" to now
+            )
+
+            tx.set(voteRef, voteData)
+            tx.set(userVoteRef, voteData)
+
+            val updates = mutableMapOf<String, Any>()
+            if (buyDelta != 0L) updates["buyCount"] = FieldValue.increment(buyDelta)
+            if (byeDelta != 0L) updates["byeCount"] = FieldValue.increment(byeDelta)
+            if (updates.isNotEmpty()) {
+                tx.update(wishRef, updates)
+            }
+        }.await()
+    }
+
+    data class DeletedCommentSnapshot(
+        val wishId: String,
+        val commentId: String,
+        val data: Map<String, Any?>
+    )
+
+    suspend fun restoreComment(snapshot: DeletedCommentSnapshot): Result<Unit> = runCatching {
+        val wishRef = wishesCollection.document(snapshot.wishId)
+        val commentRef = wishRef.collection("comments").document(snapshot.commentId)
+
+        db.runTransaction { tx ->
+            val wishSnap = tx.get(wishRef)
+            require(wishSnap.exists()) { "Wish not found." }
+
+            tx.set(commentRef, snapshot.data)
+            tx.update(
+                wishRef,
+                "commentCount",
+                FieldValue.increment(1L)
+            )
+        }.await()
+    }
 }

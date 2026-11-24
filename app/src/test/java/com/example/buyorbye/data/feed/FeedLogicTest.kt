@@ -164,4 +164,48 @@ class FeedLogicTest {
         assertTrue(summary.startsWith("1 comment (Buy 0 · Bye 0). Latest: \""))
         assertTrue(summary.endsWith("...\""))
     }
+
+    // --- My votes ---
+
+    @Test
+    fun `last voted time uses the latest switch when present`() {
+        assertEquals(100L, lastVotedAtMillis(createdAt = 100L, updatedAt = 0L))
+        assertEquals(300L, lastVotedAtMillis(createdAt = 100L, updatedAt = 300L))
+    }
+
+    @Test
+    fun `my votes are ordered by latest vote first`() {
+        val records = listOf(
+            UserVoteRecord("w1", VoteChoice.Buy, votedAtMillis = 100L),
+            UserVoteRecord("w2", VoteChoice.Bye, votedAtMillis = 300L),
+            UserVoteRecord("w3", VoteChoice.Buy, votedAtMillis = 200L)
+        )
+
+        val ordered = latestVotesFirst(records, existingWishIds = setOf("w1", "w2", "w3"))
+
+        assertEquals(listOf("w2", "w3", "w1"), ordered.map { it.wishId })
+    }
+
+    @Test
+    fun `my votes skip deleted wishes`() {
+        val records = listOf(
+            UserVoteRecord("alive", VoteChoice.Buy, votedAtMillis = 100L),
+            UserVoteRecord("deleted", VoteChoice.Bye, votedAtMillis = 200L)
+        )
+
+        val ordered = latestVotesFirst(records, existingWishIds = setOf("alive"))
+
+        assertEquals(listOf("alive"), ordered.map { it.wishId })
+        assertEquals(VoteChoice.Buy, ordered.single().choice)
+    }
+
+    @Test
+    fun `my votes with the same time keep a stable order`() {
+        val records = listOf(
+            UserVoteRecord("b", VoteChoice.Buy, votedAtMillis = 100L),
+            UserVoteRecord("a", VoteChoice.Bye, votedAtMillis = 100L)
+        )
+
+        assertEquals(listOf("a", "b"), latestVotesFirst(records, setOf("a", "b")).map { it.wishId })
+    }
 }

@@ -194,6 +194,31 @@ class FirebaseFeedRepository(
         }
     }
 
+    // 3-C. 위시 상세 단건 실시간 구독 (현재 사용자의 localVote 포함). 위시가 삭제되면 null.
+    fun observeWishById(wishId: String, currentUserId: String?): Flow<Wish?> {
+        val wishFlow: Flow<WishDto?> = callbackFlow {
+            val listener = wishesCollection
+                .document(wishId)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        close(error)
+                        return@addSnapshotListener
+                    }
+                    trySend(snapshot?.takeIf { it.exists() }?.toWishDtoOrNull())
+                }
+            awaitClose { listener.remove() }
+        }
+        val voteFlow: Flow<VoteChoice?> = if (!currentUserId.isNullOrBlank()) {
+            observeUserVote(currentUserId, wishId)
+        } else {
+            flowOf(null)
+        }
+
+        return combine(wishFlow, voteFlow) { dto, vote ->
+            dto?.toWish(currentUserId = currentUserId, localVote = vote)
+        }
+    }
+
     // 4. 좋아요 토글
     suspend fun toggleLikeWish(wishId: String, userId: String): Result<Boolean> {
         return try {
@@ -721,6 +746,33 @@ class FirebaseFeedRepository(
         }
     }
 
+    /**
+     * 13. 내가 투표한 위시 목록 (My votes) — 최근 투표(전환 포함)순.
+     * users/{userId}/userVotes 기준이며, 삭제된 위시는 제외한다.
+     */
+    suspend fun getMyVotedWishes(userId: String): Result<List<Wish>> {
+        return try {
+            val snapshot = usersCollection.document(userId).collection("userVotes").get().await()
+            val records = snapshot.documents.mapNotNull { doc ->
+                val vote = doc.toObject(VoteDto::class.java) ?: return@mapNotNull null
+                val choice = vote.toVoteChoiceOrNull() ?: return@mapNotNull null
+                UserVoteRecord(
+                    wishId = doc.id,
+                    choice = choice,
+                    votedAtMillis = lastVotedAtMillis(vote.createdAt, vote.updatedAt)
+                )
+            }
+
+            val dtosById = fetchWishesByIds(records.map { it.wishId })
+            val wishes = latestVotesFirst(records, dtosById.keys).mapNotNull { record ->
+                dtosById[record.wishId]?.toWish(currentUserId = userId, localVote = record.choice)
+            }
+            Result.success(wishes)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     private suspend fun fetchWishesByIds(ids: List<String>): Map<String, WishDto> {
         if (ids.isEmpty()) return emptyMap()
         val result = mutableMapOf<String, WishDto>()
@@ -758,6 +810,25 @@ class FirebaseFeedRepository(
                     }
                 }.orEmpty()
                 trySend(items)
+            }
+
+        awaitClose { listener.remove() }
+    }
+
+    private fun observeUserVote(userId: String, wishId: String): Flow<VoteChoice?> = callbackFlow {
+        val listener = usersCollection
+            .document(userId)
+            .collection("userVotes")
+            .document(wishId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    trySend(null)
+                    return@addSnapshotListener
+                }
+                val choice = snapshot?.takeIf { it.exists() }
+                    ?.toObject(VoteDto::class.java)
+                    ?.toVoteChoiceOrNull()
+                trySend(choice)
             }
 
         awaitClose { listener.remove() }

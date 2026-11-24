@@ -343,7 +343,7 @@ viewModelScope.launch {
 ```
 
 - 투표 카운트는 `observeWishFeed` Flow로 자동 반영됩니다. Mock처럼 반환된 목록으로 상태를 덮어쓰지 마세요. 즉시 반응이 필요하면 낙관적 업데이트 후 실패 시 되돌리세요.
-- **작성자 본인 위시에는 투표할 수 없습니다.** 상세/카드 화면에서 `wish.authorUserId == uid`이면 Buy/Bye 버튼을 숨기거나 비활성화하세요(서버도 `You cannot vote on your own wish.`로 거부).
+- **작성자 본인 위시에는 투표할 수 없습니다.** 상세/카드 화면에서 `wish.authorUserId == uid`이면 Buy/Bye 버튼을 숨기거나 비활성화하세요(Repository는 `You cannot vote on your own wish.`로 거부하고, Firestore 규칙도 작성자의 `votes` 문서 쓰기를 `PERMISSION_DENIED`로 차단).
 - **마감 판정은 서버 시각이 아니라 단말 시각(`System.currentTimeMillis()`) 기준**입니다. UI에서도 `endsAt <= now`이면 투표 버튼을 비활성화하는 것을 권장합니다(그래도 서버 체크가 최종).
 - `submitVoteAndComment(choice = "BUY" | "BYE", commentText = ...)`는 투표와 댓글을 한 번에 처리합니다. 댓글 보너스도 **최초 투표일 때만** 지급됩니다.
 
@@ -451,7 +451,7 @@ users/{uid}                        UserDto                                 # 로
   ├─ hiddenWishes/{wishId}         { wishId, hiddenAt }                    # 본인만
   └─ alerts/{alertId}              AlertDto                                # 수신자만 read, isRead만 수정
 wishes/{wishId}                    WishDto                                 # 작성자 전체 수정, 타인은 카운터/좋아요/AI요약만
-  ├─ votes/{voterUid}              VoteDto                                 # 본인 투표만 작성
+  ├─ votes/{voterUid}              VoteDto                                 # 본인 투표만 작성, 위시 작성자는 불가
   └─ comments/{commentId}          CommentDto                              # 본인 댓글만 작성/수정(content)/삭제
 reports/{reportId}                 { reporterId, targetType, targetId, wishId, reason, status: "PENDING", createdAt }  # 생성만
 
@@ -471,7 +471,6 @@ profile_images/{uid}/{file}        # (예약)
 | 닉네임 변경 전파 | `wishes.authorNickname`, `comments.authorNickname`은 작성 당시 값 | 닉네임 변경 후 과거 글/댓글은 이전 닉네임으로 표시 |
 | ENDING 알림 | 타입만 정의, 생성 로직 없음 | 마감 임박 알림은 Cloud Functions 스케줄러 필요 |
 | 포인트 무결성 | 클라이언트가 트랜잭션으로 직접 증감 | 악의적 클라이언트의 조작은 규칙만으로 차단 불가 (Cloud Functions 이전 필요) |
-| 본인 글 투표 차단 | Repository(클라이언트 트랜잭션)에서만 차단, Firestore 규칙에는 미반영 | 조작된 클라이언트는 `votes` 문서를 직접 쓸 수 있음 → 필요 시 규칙에 작성자 검사 추가 후 배포 |
 | 마감 판정 | 단말 시각 기준 | 단말 시계를 조작하면 우회 가능 |
 | AI 요약 | `StubCommentSummarizer` (로컬 문자열 조합) | 외부 AI API 연동 시 `CommentSummarizer` 구현만 교체 |
 | 업로드 실패 이미지 정리 | 없음 | 위시 작성 실패 시 Storage에 고아 파일 |

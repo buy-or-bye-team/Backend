@@ -106,6 +106,7 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 | VOTE-12 | **본인 글 투표 차단** | W1 작성자 A | A가 `voteWish(W1, A, Buy)` / `submitVoteAndComment(W1, A, ..., "BUY", "Mine")` | 둘 다 `You cannot vote on your own wish.` | 변화 없음 (카운트·`votes`·`userVotes`·댓글·포인트·알림 모두) | |
 | VOTE-12b | 본인 글 차단이 마감보다 우선 | A의 마감된 위시 W7 | A가 `voteWish(W7, A, Buy)` | `You cannot vote on your own wish.` | 변화 없음 | |
 | VOTE-13 | 규칙: 타인 명의 투표 차단 | B 로그인 | `wishes/W1/votes/C` 문서 직접 쓰기 | `PERMISSION_DENIED` | – | |
+| VOTE-14 | 규칙: 작성자 본인 투표 차단 | A 로그인, W1 작성자 A | 클라이언트 SDK로 `wishes/W1/votes/A` `{userId: A, choice: BUY}` 직접 쓰기 | `PERMISSION_DENIED` | 문서 생성 안 됨 | |
 
 ## 4. 댓글 / AI 요약 캐시 / Undo
 

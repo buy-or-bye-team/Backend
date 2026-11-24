@@ -15,7 +15,7 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 | 테스트 클래스 | 개수 | 검증 범위 |
 |---|---|---|
 | `NicknamePolicyTest` | 9 | 닉네임 검증, key 정규화, Google 기본 닉네임 후보 |
-| `FeedLogicTest` | 20 | 투표 전환 카운트, 최초 1회 포인트, 본인 글 투표 차단, 마감 판정, 알림 문구, AI 요약 캐시/Stub |
+| `FeedLogicTest` | 24 | 투표 전환 카운트, 최초 1회 포인트, 본인 글 투표 차단, 마감 판정, 알림 문구, AI 요약 캐시/Stub, 내 투표 목록 정렬·삭제 위시 제외 |
 | `FeedSortingTest` | 8 | 6종 정렬, 동점 id 정렬, 빈 목록 |
 | `FirestoreMappersTest` | 15 | 다중 이미지(≤5), USD 기본값, 센트 단위, AI 요약 필드, 후기 매핑 |
 
@@ -85,7 +85,7 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 | FEED-12 | 비로그인 피드 차단 | 로그아웃 | `observeWishFeed(null)` 구독 | Flow가 `PERMISSION_DENIED`로 종료 | – | |
 | FEED-13 | 다중 이미지 / USD 매핑 | `imageUrls` 7개(빈 값 1개 포함), `currencyCode = ""` | 피드 조회 | `photoUriStrings` 5개 · `currencyCode = "USD"` · 가격 $249 표시 | – | |
 
-## 3. 위시 작성 / 투표 / 포인트 / 마감 차단
+## 3. 위시 작성 / 투표 / 포인트 / 마감 차단 / 상세 / 내 투표
 
 | ID | 시나리오 | 사전 조건 | 실행 절차 | 기대 결과 | 기대 DB 상태 · 포인트 | 결과 |
 |---|---|---|---|---|---|---|
@@ -107,6 +107,18 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 | VOTE-12b | 본인 글 차단이 마감보다 우선 | A의 마감된 위시 W7 | A가 `voteWish(W7, A, Buy)` | `You cannot vote on your own wish.` | 변화 없음 | |
 | VOTE-13 | 규칙: 타인 명의 투표 차단 | B 로그인 | `wishes/W1/votes/C` 문서 직접 쓰기 | `PERMISSION_DENIED` | – | |
 | VOTE-14 | 규칙: 작성자 본인 투표 차단 | A 로그인, W1 작성자 A | 클라이언트 SDK로 `wishes/W1/votes/A` `{userId: A, choice: BUY}` 직접 쓰기 | `PERMISSION_DENIED` | 문서 생성 안 됨 | |
+| DTL-01 | 상세 단건 구독 + 내 투표 | B가 W1에 Buy 투표 | `observeWishById(W1, B)` 구독 | `Wish` 1건 · `localVote = Buy` · `buyCount`/`byeCount`가 Firestore 값과 일치 | – | |
+| DTL-02 | 미투표 / 비로그인 사용자 | C 미투표 | `observeWishById(W1, C)` / `observeWishById(W1, null)` | 둘 다 `localVote = null` (비로그인은 §1-3에 따라 규칙상 `PERMISSION_DENIED`로 종료) | – | |
+| DTL-03 | 투표·전환 실시간 반영 | DTL-01 구독 중 | B가 `voteWish(W1, B, Bye)` | 구독 중인 Flow가 **재구독 없이** `localVote = Bye`, 카운트 전환된 값으로 갱신 | `votes/B`, `userVotes/W1` `choice = BYE` | |
+| DTL-04 | 타인 투표 실시간 반영 | B가 W1 상세 구독 중 | C가 W1에 투표 | B 화면 카운트 자동 갱신 · B의 `localVote`는 그대로 | `W1` 카운트 증가 | |
+| DTL-05 | 위시 삭제 시 null | B가 W1 상세 구독 중 | A가 `deleteWish(W1, A)` | Flow가 **`null`** 방출 → 화면에서 "삭제된 위시" 처리 | `wishes/W1` 삭제 | |
+| DTL-06 | 없는 위시 | – | `observeWishById("no-such-id", B)` | 처음부터 `null` 방출 (오류 아님) | – | |
+| MYV-01 | 내 투표 목록 최신순 | B가 W2(Buy) → W3(Bye) → W4(Buy) 순서로 투표 | `getMyVotedWishes(B)` | W4, W3, W2 순서 · 각 `localVote` = Buy / Bye / Buy | `users/B/userVotes` 3건 | |
+| MYV-02 | 전환 시각 반영 | MYV-01 완료 | `voteWish(W2, B, Bye)` 후 다시 조회 | **W2가 맨 앞으로** 이동 · `localVote = Bye` | `userVotes/W2.updatedAt` > 0, `createdAt` 유지 | |
+| MYV-03 | 삭제된 위시 제외 | MYV-01 완료 | A가 `deleteWish(W3, A)` → `getMyVotedWishes(B)` | W3 미포함, 나머지 순서 유지 · 실패 아님 | `users/B/userVotes/W3` 문서는 남아 있어도 무방 | |
+| MYV-04 | 투표 내역 없음 | 투표한 적 없는 신규 계정 D | `getMyVotedWishes(D)` | `Result.success(emptyList())` | – | |
+| MYV-05 | 30개 초과 투표 | B가 위시 31개 이상에 투표 (테스트 데이터) | `getMyVotedWishes(B)` | 전부 반환 (`whereIn` 30개 단위 분할 조회) · 최신순 유지 | – | |
+| MYV-06 | 규칙: 타인 투표 목록 차단 | C 로그인 | `getMyVotedWishes(B)` | `Result.failure` (`PERMISSION_DENIED`) | – | |
 
 ## 4. 댓글 / AI 요약 캐시 / Undo
 
@@ -180,6 +192,7 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 - [ ] AUTH-01, AUTH-03, AUTH-09
 - [ ] FEED-01 ~ FEED-06, FEED-08
 - [ ] WISH-01, WISH-02, VOTE-01, VOTE-03, VOTE-07, VOTE-12
+- [ ] DTL-01, DTL-03, DTL-05, MYV-01, MYV-03
 - [ ] CMT-05, CMT-06, AI-02, AI-03
 - [ ] RES-01, RES-02, RES-05, ALT-02
 - [ ] IMG-01, IMG-02, HIDE-01

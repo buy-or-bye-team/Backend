@@ -20,6 +20,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -47,7 +48,9 @@ class FirebaseFeedRepository(
         return try {
             val fileName = "wish_images/$userId/${UUID.randomUUID()}.jpg"
             val ref = storage.reference.child(fileName)
-            ref.putFile(imageUri).await()
+            // storage.rules accepts only image/* content types, so set it explicitly.
+            val metadata = StorageMetadata.Builder().setContentType("image/jpeg").build()
+            ref.putFile(imageUri, metadata).await()
             val downloadUrl = ref.downloadUrl.await().toString()
             Result.success(downloadUrl)
         } catch (e: Exception) {

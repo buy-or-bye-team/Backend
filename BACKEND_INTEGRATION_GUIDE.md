@@ -331,6 +331,7 @@ feedRepository.observeWishFeed(
 | Buy ↔ Bye 전환 | 이전 -1 / 새 선택 +1, **포인트·알림 없음** | `0` |
 | 같은 선택 재투표 | 변화 없음 | `0` |
 | **마감 이후** | **실패** `"Voting has ended for this wish."` | `Result.failure` |
+| **작성자 본인 위시** | **실패** `"You cannot vote on your own wish."` (마감 여부와 무관) | `Result.failure` |
 
 ```kotlin
 viewModelScope.launch {
@@ -342,6 +343,7 @@ viewModelScope.launch {
 ```
 
 - 투표 카운트는 `observeWishFeed` Flow로 자동 반영됩니다. Mock처럼 반환된 목록으로 상태를 덮어쓰지 마세요. 즉시 반응이 필요하면 낙관적 업데이트 후 실패 시 되돌리세요.
+- **작성자 본인 위시에는 투표할 수 없습니다.** 상세/카드 화면에서 `wish.authorUserId == uid`이면 Buy/Bye 버튼을 숨기거나 비활성화하세요(서버도 `You cannot vote on your own wish.`로 거부).
 - **마감 판정은 서버 시각이 아니라 단말 시각(`System.currentTimeMillis()`) 기준**입니다. UI에서도 `endsAt <= now`이면 투표 버튼을 비활성화하는 것을 권장합니다(그래도 서버 체크가 최종).
 - `submitVoteAndComment(choice = "BUY" | "BYE", commentText = ...)`는 투표와 댓글을 한 번에 처리합니다. 댓글 보너스도 **최초 투표일 때만** 지급됩니다.
 
@@ -430,7 +432,7 @@ UI에 그대로 노출해도 되는 영문 메시지입니다. (현재 타입화
 | 닉네임 | `Nickname is required.` · `Nickname must be 2-10 characters.` · `Nickname cannot contain '/' or be a reserved name.` · `This nickname is already taken.` |
 | 인증 | `Sign in failed.` · `Google sign in failed.` · `User profile not found.` · `You are not signed in.` · `Could not load the user after sign up.` · `Could not assign a unique nickname. Please try again.` |
 | 위시 | `Wish not found.` · `Not enough points. (Balance: {n}P, required: {m}P)` · `You can only delete your own wishes.` |
-| 투표 | `Vote choice must be BUY or BYE.` · `Voting has ended for this wish.` |
+| 투표 | `Vote choice must be BUY or BYE.` · `Voting has ended for this wish.` · `You cannot vote on your own wish.` |
 | 댓글 | `Please enter a comment.` · `Please enter the updated comment.` · `Comment not found.` · `You can only edit your own comments.` · `You can only delete your own comments.` · `You can only restore your own comments.` |
 | 구매 확정 | `Final status must be BOUGHT or NOT_BOUGHT.` · `Only the author can post the purchase result.` |
 | 소셜 | `You cannot follow yourself.` · `Current user profile not found.` · `Target user profile not found.` · `Please enter a reason for the report.` |
@@ -469,7 +471,7 @@ profile_images/{uid}/{file}        # (예약)
 | 닉네임 변경 전파 | `wishes.authorNickname`, `comments.authorNickname`은 작성 당시 값 | 닉네임 변경 후 과거 글/댓글은 이전 닉네임으로 표시 |
 | ENDING 알림 | 타입만 정의, 생성 로직 없음 | 마감 임박 알림은 Cloud Functions 스케줄러 필요 |
 | 포인트 무결성 | 클라이언트가 트랜잭션으로 직접 증감 | 악의적 클라이언트의 조작은 규칙만으로 차단 불가 (Cloud Functions 이전 필요) |
-| 본인 글 투표 | 투표·포인트 적립은 허용, 알림만 생성 안 함 | 정책 확정 필요 |
+| 본인 글 투표 차단 | Repository(클라이언트 트랜잭션)에서만 차단, Firestore 규칙에는 미반영 | 조작된 클라이언트는 `votes` 문서를 직접 쓸 수 있음 → 필요 시 규칙에 작성자 검사 추가 후 배포 |
 | 마감 판정 | 단말 시각 기준 | 단말 시계를 조작하면 우회 가능 |
 | AI 요약 | `StubCommentSummarizer` (로컬 문자열 조합) | 외부 AI API 연동 시 `CommentSummarizer` 구현만 교체 |
 | 업로드 실패 이미지 정리 | 없음 | 위시 작성 실패 시 Storage에 고아 파일 |

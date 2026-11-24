@@ -62,6 +62,10 @@ fun applyVoteDelta(buyCount: Int, byeCount: Int, delta: VoteDelta): Pair<Int, In
     (buyCount + delta.buyDelta).coerceAtLeast(0L).toInt() to
         (byeCount + delta.byeDelta).coerceAtLeast(0L).toInt()
 
+/** Authors cannot vote on their own wishes. A blank author id (legacy data) never matches. */
+fun isOwnWish(authorId: String, voterId: String): Boolean =
+    authorId.isNotBlank() && authorId == voterId
+
 /** A deadline of 0 means the wish has no end time and never closes. */
 fun isVotingClosed(deadlineMillis: Long, nowMillis: Long): Boolean =
     deadlineMillis > 0L && nowMillis >= deadlineMillis

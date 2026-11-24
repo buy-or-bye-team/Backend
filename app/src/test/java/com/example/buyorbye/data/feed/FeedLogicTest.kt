@@ -76,6 +76,24 @@ class FeedLogicTest {
         assertEquals(0, votePointsFor(same, hasComment = false, voteRewardPoints = 10, commentBonusPoints = 10))
     }
 
+    // --- Own wish ---
+
+    @Test
+    fun `author cannot vote on their own wish`() {
+        assertTrue(isOwnWish(authorId = "user-a", voterId = "user-a"))
+    }
+
+    @Test
+    fun `other users can vote`() {
+        assertFalse(isOwnWish(authorId = "user-a", voterId = "user-b"))
+    }
+
+    @Test
+    fun `blank author id never blocks voting`() {
+        assertFalse(isOwnWish(authorId = "", voterId = ""))
+        assertFalse(isOwnWish(authorId = "", voterId = "user-b"))
+    }
+
     // --- Deadline ---
 
     @Test

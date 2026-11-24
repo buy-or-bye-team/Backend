@@ -229,6 +229,7 @@ class FirebaseFeedRepository(
      * - Buy <-> Bye 전환: 이전 선택 -1 / 새 선택 +1, 포인트 미적립, 알림 없음
      * - 같은 선택 재투표: 카운트 변화 없음
      * - 마감(deadlineMillis) 이후: 투표 불가
+     * - 작성자 본인 위시: 투표 불가
      *
      * @return 이번 호출로 적립된 포인트 (전환/동일 선택 시 0)
      */
@@ -264,6 +265,9 @@ class FirebaseFeedRepository(
                     ?: throw IllegalStateException("Wish not found.")
 
                 val now = System.currentTimeMillis()
+                if (isOwnWish(wish.authorId, voterId)) {
+                    throw IllegalStateException("You cannot vote on your own wish.")
+                }
                 if (isVotingClosed(wish.deadlineMillis, now)) {
                     throw IllegalStateException("Voting has ended for this wish.")
                 }
@@ -322,8 +326,8 @@ class FirebaseFeedRepository(
                     transaction.set(historyRef, historyDto)
                 }
 
-                // 최초 투표 시에만 작성자에게 VOTE 알림 (본인 글 투표는 제외)
-                if (delta.isFirstVote && wish.authorId.isNotBlank() && wish.authorId != voterId) {
+                // 최초 투표 시에만 작성자에게 VOTE 알림 (본인 글 투표는 위에서 차단됨)
+                if (delta.isFirstVote && wish.authorId.isNotBlank()) {
                     val alertRef = usersCollection.document(wish.authorId).collection("alerts").document()
                     val alert = AlertDto(
                         alertId = alertRef.id,

@@ -15,7 +15,7 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 | 테스트 클래스 | 개수 | 검증 범위 |
 |---|---|---|
 | `NicknamePolicyTest` | 9 | 닉네임 검증, key 정규화, Google 기본 닉네임 후보 |
-| `FeedLogicTest` | 17 | 투표 전환 카운트, 최초 1회 포인트, 마감 판정, 알림 문구, AI 요약 캐시/Stub |
+| `FeedLogicTest` | 20 | 투표 전환 카운트, 최초 1회 포인트, 본인 글 투표 차단, 마감 판정, 알림 문구, AI 요약 캐시/Stub |
 | `FeedSortingTest` | 8 | 6종 정렬, 동점 id 정렬, 빈 목록 |
 | `FirestoreMappersTest` | 15 | 다중 이미지(≤5), USD 기본값, 센트 단위, AI 요약 필드, 후기 매핑 |
 
@@ -103,7 +103,8 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 | VOTE-09 | 마감 없음 | W5 `deadlineMillis = 0` | 언제든 투표 | 성공 | 정상 반영 | |
 | VOTE-10 | 잘못된 선택값 | – | `submitVoteAndComment(..., choice = "MAYBE")` | `Vote choice must be BUY or BYE.` | 변화 없음 | |
 | VOTE-11 | 없는 위시 | – | `voteWish("no-such-id", B, Buy)` | `Wish not found.` | – | |
-| VOTE-12 | 본인 글 투표 | A가 W1에 투표 | `voteWish(W1, A, Buy)` | `10` (현행 정책) | 카운트·포인트 반영 · **알림은 생성 안 됨** | |
+| VOTE-12 | **본인 글 투표 차단** | W1 작성자 A | A가 `voteWish(W1, A, Buy)` / `submitVoteAndComment(W1, A, ..., "BUY", "Mine")` | 둘 다 `You cannot vote on your own wish.` | 변화 없음 (카운트·`votes`·`userVotes`·댓글·포인트·알림 모두) | |
+| VOTE-12b | 본인 글 차단이 마감보다 우선 | A의 마감된 위시 W7 | A가 `voteWish(W7, A, Buy)` | `You cannot vote on your own wish.` | 변화 없음 | |
 | VOTE-13 | 규칙: 타인 명의 투표 차단 | B 로그인 | `wishes/W1/votes/C` 문서 직접 쓰기 | `PERMISSION_DENIED` | – | |
 
 ## 4. 댓글 / AI 요약 캐시 / Undo
@@ -139,7 +140,7 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 | RES-05 | 후기 수정 (재호출) | RES-01 완료 | A가 같은 위시에 다시 `completePurchaseReview(..., 5f, "Updated")` | `Result.success(0)` | 후기·별점 갱신 · **포인트·알림 추가 생성 없음** | |
 | RES-06 | 작성자 아님 | – | B가 `completePurchaseReview(W1, B, ...)` | `Only the author can post the purchase result.` | 변화 없음 | |
 | RES-07 | 잘못된 상태값 | – | `finalStatus = "MAYBE"` | `Final status must be BOUGHT or NOT_BOUGHT.` | 변화 없음 | |
-| RES-08 | 작성자 본인 투표 제외 | A도 W1에 투표 | RES-01 수행 | – | A에게는 RESULT 알림 생성 안 됨 | |
+| RES-08 | 작성자 본인 투표 제외 (레거시 데이터) | 차단 도입 전에 생성된 `wishes/W1/votes/A` 문서가 있음 (콘솔에서 직접 추가해 재현) | RES-01 수행 | – | A에게는 RESULT 알림 생성 안 됨 | |
 | RES-09 | 프로필 후기 목록 | RES-01, RES-04 | `getUserWishesAndReviews(A, B)` | `reviews` = W1(Bought), W4(NotBought) · `VOTING` 위시는 미포함 | – | |
 | RES-10 | 프로필 친구 공개 글 | B는 A 팔로우, C는 아님 | `getUserWishesAndReviews(A, B)` / `(A, C)` | B: W6 포함 / C: W6 미포함 | – | |
 | ALT-01 | 알림 목록 최신순 | VOTE·RESULT 알림 다수 | `observeAlerts(A)` | `createdAt` 내림차순 | – | |
@@ -177,7 +178,7 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 - [ ] `./gradlew testDebugUnitTest assembleDebug` 통과
 - [ ] AUTH-01, AUTH-03, AUTH-09
 - [ ] FEED-01 ~ FEED-06, FEED-08
-- [ ] WISH-01, WISH-02, VOTE-01, VOTE-03, VOTE-07
+- [ ] WISH-01, WISH-02, VOTE-01, VOTE-03, VOTE-07, VOTE-12
 - [ ] CMT-05, CMT-06, AI-02, AI-03
 - [ ] RES-01, RES-02, RES-05, ALT-02
 - [ ] IMG-01, IMG-02, HIDE-01

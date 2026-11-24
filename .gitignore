@@ -13,3 +13,12 @@
 .externalNativeBuild
 .cxx
 local.properties
+/.idea/deviceManager.xml
+
+# Firebase config and local secrets
+google-services.json
+
+# Firebase CLI
+.firebase/
+firebase-debug.log
+firestore-debug.log

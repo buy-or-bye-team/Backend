@@ -1,0 +1,140 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isUser(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function changedOnly(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    // Must match NicknamePolicy.toKey() in the app: trim + lowercase.
+    function nicknameKey(nickname) {
+      return nickname.trim().lower();
+    }
+
+    function nicknamePath(key) {
+      return /databases/$(database)/documents/nicknames/$(key);
+    }
+
+    // After this request, nicknames/{key(nickname)} must be reserved by uid.
+    function reservesNickname(uid, nickname) {
+      return getAfter(nicknamePath(nicknameKey(nickname))).data.uid == uid;
+    }
+
+    // The old key is released (or was never ours, e.g. legacy accounts) unless it is the same key.
+    function releasesOldNickname(uid, oldNickname, newNickname) {
+      return nicknameKey(oldNickname).size() == 0
+        || nicknameKey(oldNickname) == nicknameKey(newNickname)
+        || !existsAfter(nicknamePath(nicknameKey(oldNickname)))
+        || getAfter(nicknamePath(nicknameKey(oldNickname))).data.uid != uid;
+    }
+
+    // ---------- nicknames (case-insensitive nickname reservations) ----------
+    match /nicknames/{key} {
+      // Single-doc lookups are public so the sign-up screen can check availability
+      // before the user is signed in. Listing is blocked so nicknames cannot be enumerated.
+      allow get: if true;
+      allow list: if false;
+      allow create: if signedIn()
+        && request.resource.data.uid == request.auth.uid
+        && key == nicknameKey(request.resource.data.nickname);
+      allow update: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && key == nicknameKey(request.resource.data.nickname);
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    // ---------- users ----------
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create: if isUser(uid)
+        && request.resource.data.uid == uid
+        && reservesNickname(uid, request.resource.data.nickname);
+      // Owner may update their own profile (points, followingIds, fcmToken, ...).
+      // A nickname change must reserve the new key and release the old one in the same commit.
+      // Other users may only touch followerIds (toggleFollow updates both sides).
+      allow update: if (isUser(uid) && (
+          request.resource.data.nickname == resource.data.nickname
+          || (reservesNickname(uid, request.resource.data.nickname)
+              && releasesOldNickname(uid, resource.data.nickname, request.resource.data.nickname))
+        ))
+        || (signedIn() && changedOnly(['followerIds']));
+      allow delete: if false;
+
+      match /pointHistory/{historyId} {
+        allow read, create: if isUser(uid);
+        allow update, delete: if false;
+      }
+
+      match /userVotes/{wishId} {
+        allow read, write: if isUser(uid);
+      }
+
+      match /hiddenWishes/{wishId} {
+        allow read, write: if isUser(uid);
+      }
+
+      match /alerts/{alertId} {
+        allow read, delete: if isUser(uid);
+        // VOTE alerts are written by the voter, RESULT alerts by the wish author.
+        allow create: if signedIn()
+          && request.resource.data.actorId == request.auth.uid
+          && request.resource.data.targetUserId == uid;
+        allow update: if isUser(uid) && changedOnly(['isRead']);
+      }
+    }
+
+    // ---------- wishes ----------
+    match /wishes/{wishId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.authorId == request.auth.uid;
+      // Author may edit everything except authorship; others may only update
+      // counters, likes, and the cached AI summary (written by votes/comments/summary).
+      allow update: if signedIn() && (
+        (resource.data.authorId == request.auth.uid
+          && request.resource.data.authorId == resource.data.authorId)
+        || changedOnly(['buyCount', 'byeCount', 'commentCount', 'likedUserIds',
+                        'aiCommentSummary', 'aiSummaryUpdatedAt'])
+      );
+      allow delete: if signedIn() && resource.data.authorId == request.auth.uid;
+
+      match /votes/{voterId} {
+        allow read: if signedIn();
+        // Authors cannot vote on their own wishes (mirrors FeedLogic.isOwnWish).
+        allow create, update: if isUser(voterId)
+          && request.resource.data.userId == voterId
+          && get(/databases/$(database)/documents/wishes/$(wishId)).data.authorId != request.auth.uid;
+        allow delete: if false;
+      }
+
+      match /comments/{commentId} {
+        allow read: if signedIn();
+        allow create: if signedIn() && request.resource.data.authorId == request.auth.uid;
+        allow update: if signedIn()
+          && resource.data.authorId == request.auth.uid
+          && changedOnly(['content']);
+        allow delete: if signedIn() && resource.data.authorId == request.auth.uid;
+      }
+    }
+
+    // Collection group query used by getMyComments.
+    match /{path=**}/comments/{commentId} {
+      allow read: if signedIn();
+    }
+
+    // ---------- reports ----------
+    match /reports/{reportId} {
+      allow create: if signedIn() && request.resource.data.reporterId == request.auth.uid;
+      allow read, update, delete: if false; // Admin (console / Admin SDK) only
+    }
+  }
+}

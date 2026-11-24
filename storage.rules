@@ -1,0 +1,39 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    // Images only, up to 5 MB per file.
+    function isValidImage() {
+      return request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Wish photos: FirebaseFeedRepository.uploadWishImage -> wish_images/{userId}/{uuid}.jpg
+    match /wish_images/{userId}/{fileName} {
+      allow read: if signedIn();
+      allow create, update: if isOwner(userId) && isValidImage();
+      allow delete: if isOwner(userId);
+    }
+
+    // Profile photos (reserved path for a future upload API): profile_images/{userId}/{fileName}
+    match /profile_images/{userId}/{fileName} {
+      allow read: if signedIn();
+      allow create, update: if isOwner(userId) && isValidImage();
+      allow delete: if isOwner(userId);
+    }
+
+    // Everything else is denied.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

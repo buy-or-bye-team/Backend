@@ -1,0 +1,183 @@
+# Backend QA Guide (기능 테스트 · QA 시나리오 체크리스트)
+
+> 대상 브랜치: `feat/backend-social` · Firebase 프로젝트: `buy-or-bye-12a4b`
+> 관련 문서: [BACKEND_INTEGRATION_GUIDE.md](BACKEND_INTEGRATION_GUIDE.md)
+
+## 0. 공통 준비
+
+### 0-1. 자동 테스트 (먼저 통과 확인)
+
+```bash
+export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git Bash 기준, 필요 시
+./gradlew testDebugUnitTest assembleDebug
+```
+
+| 테스트 클래스 | 개수 | 검증 범위 |
+|---|---|---|
+| `NicknamePolicyTest` | 9 | 닉네임 검증, key 정규화, Google 기본 닉네임 후보 |
+| `FeedLogicTest` | 17 | 투표 전환 카운트, 최초 1회 포인트, 마감 판정, 알림 문구, AI 요약 캐시/Stub |
+| `FeedSortingTest` | 8 | 6종 정렬, 동점 id 정렬, 빈 목록 |
+| `FirestoreMappersTest` | 15 | 다중 이미지(≤5), USD 기본값, 센트 단위, AI 요약 필드, 후기 매핑 |
+
+아래 수동 시나리오는 **Firebase 콘솔(Firestore / Storage / Authentication)** 에서 DB 상태를 직접 확인하며 진행합니다.
+
+### 0-2. 테스트 계정
+
+| 계정 | 역할 | 초기 포인트 |
+|---|---|---|
+| **A** | 위시 작성자 | 가입 직후 100P |
+| **B** | 투표자 (A를 팔로우) | 100P |
+| **C** | 투표자 (팔로우 없음) | 100P |
+
+### 0-3. 체크 표기
+
+- `결과` 칸에 ✅ 통과 / ❌ 실패 / ⏭ 보류 를 기록하고, 실패 시 재현 절차와 스크린샷을 이슈로 남깁니다.
+- "포인트" 열은 **해당 사용자의 `users/{uid}.points` 변화량**과 `pointHistory`에 생성되는 문서를 의미합니다.
+
+---
+
+## 1. 인증 / 닉네임 예약
+
+| ID | 시나리오 | 사전 조건 | 실행 절차 | 기대 결과 (반환값 / UI) | 기대 DB 상태 · 포인트 | 결과 |
+|---|---|---|---|---|---|---|
+| AUTH-01 | 이메일 회원가입 성공 | `mina` 미사용 | 로그아웃 상태에서 `checkNickname("mina")` → `signUpWithEmail(email, pw, "mina")` | `checkNickname` = `true`, 가입 `Result.success(UserDto)` | `nicknames/mina` = `{uid: A, nickname: "mina"}` · `users/A.points = 100` · `pointHistory` +100 `Sign-up welcome bonus` | |
+| AUTH-02 | 대소문자 무시 중복 | AUTH-01 완료 | 로그아웃 상태에서 `checkNickname("MINA")`, `checkNickname(" Mina ")` | 둘 다 **`false`** (사용 불가) | 변화 없음 | |
+| AUTH-03 | 중복 닉네임으로 가입 시도 | `mina` 예약됨 | `signUpWithEmail(새 이메일, pw, "Mina")` | `Result.failure` `This nickname is already taken.` | **Authentication에 새 계정이 남지 않음** · `users` 문서 생성 안 됨 | |
+| AUTH-04 | 확인 후 선점 경쟁 | 두 단말 | 단말1·2 모두 `checkNickname("joon")` = true → 단말1 가입 → 단말2 가입 | 단말2 `This nickname is already taken.` | 단말2용 Auth 계정 자동 삭제 · `nicknames/joon.uid` = 단말1 | |
+| AUTH-05 | 닉네임 형식 오류 | – | `checkNickname("a")`, `("abcdefghijk")`, `("a/b")`, `("__ab__")`, `("  ")` | 각각 `Nickname must be 2-10 characters.` ×2, `Nickname cannot contain '/' or be a reserved name.` ×2, `Nickname is required.` | 변화 없음 | |
+| AUTH-06 | 로그인 | AUTH-01 | `signInWithEmail(email, pw)` / 잘못된 비번 | 성공 시 `UserDto` / 실패 시 Firebase 오류 메시지 | – | |
+| AUTH-07 | Google 첫 로그인 닉네임 자동 배정 | 표시 이름 "Mina Kim", `minakim` 미사용 | `signInWithGoogle(idToken)` | `UserDto.nickname = "MinaKim"` | `nicknames/minakim` 생성 · 100P + `Sign-up welcome bonus` | |
+| AUTH-08 | Google 자동 배정 충돌 | `minakim` 이미 예약 | 다른 Google 계정(표시 이름 "Mina Kim")으로 첫 로그인 | 닉네임 = `MinaK_xxxx` (uid 앞 4자) | 해당 key로 `nicknames` 생성 | |
+| AUTH-09 | 닉네임 변경 | A 로그인, `theo` 미사용 | `updateNickname("theo")` | `Result.success("theo")` | `nicknames/theo` 생성 · `nicknames/mina` **삭제** · `users/A.nickname = "theo"` | |
+| AUTH-10 | 대소문자만 변경 | A 닉네임 `theo` | `updateNickname("Theo")` | 성공 | `nicknames/theo` 유지 · `users/A.nickname = "Theo"` | |
+| AUTH-11 | 이미 사용 중인 닉네임으로 변경 | B 닉네임 `jisoo` | A가 `updateNickname("JISOO")` | `This nickname is already taken.` | A의 닉네임·예약 변화 없음 | |
+| AUTH-12 | 본인 닉네임 재확인 | A 로그인 (`theo`) | `checkNickname("theo")` | `true` (본인 예약은 사용 가능) | – | |
+| AUTH-13 | 기존 계정 예약 마이그레이션 | `nicknames` 없이 `users`만 있는 레거시 계정 | 해당 계정으로 로그인 | 로그인 성공 | `nicknames/{key}` 자동 생성 (이미 타인 예약 시 건너뜀) | |
+| AUTH-14 | 규칙: 닉네임 직접 수정 차단 | A 로그인 | 클라이언트에서 `users/A`의 `nickname`만 직접 `update` | `PERMISSION_DENIED` | 변화 없음 | |
+| AUTH-15 | 규칙: 닉네임 목록 조회 차단 | 로그아웃 | `nicknames` 컬렉션 `get()` (list) | `PERMISSION_DENIED` | – | |
+
+## 2. 피드 / 6종 정렬
+
+**사전 데이터** (A 작성, 모두 USD):
+
+| wish | price (센트) | Buy/Bye | 생성 | 마감 | 공개 |
+|---|---|---|---|---|---|
+| W1 AirPods | 24900 | 62/38 (100) | 4시간 전 | +2시간 | ALL |
+| W2 Keyboard | 8900 | 45/15 (60) | 2시간 전 | +1일 | ALL |
+| W3 Headphones | 12900 | 30/20 (50) | 3시간 전 | +12시간 | ALL |
+| W4 Vacuum | 19900 | 70/130 (200) | 1시간 전 | +3일 | ALL |
+| W5 Sticker | 500 | 0/0 (0) | 5시간 전 | 없음 | ALL |
+| W6 Friends only | 1000 | 0/0 | 30분 전 | 없음 | FRIENDS |
+
+| ID | 시나리오 | 사전 조건 | 실행 절차 | 기대 결과 | 기대 DB 상태 | 결과 |
+|---|---|---|---|---|---|---|
+| FEED-01 | EndingSoon | 위 데이터 | `observeWishFeed(B, Public, null, EndingSoon)` | W1, W3, W2, W4, **W5(마감 없음은 맨 뒤)** | – | |
+| FEED-02 | Newest | 〃 | `sort = Newest` | W4, W2, W3, W1, W5 | – | |
+| FEED-03 | MostVotes | 〃 | `sort = MostVotes` | W4, W1, W2, W3, W5 | – | |
+| FEED-04 | FewestVotes | 〃 | `sort = FewestVotes` | W5, W3, W2, W1, W4 | – | |
+| FEED-05 | PriceHighToLow | 〃 | `sort = PriceHighToLow` | W1, W4, W3, W2, W5 | – | |
+| FEED-06 | PriceLowToHigh | 〃 | `sort = PriceLowToHigh` | W5, W2, W3, W4, W1 | – | |
+| FEED-07 | 동점 정렬 안정성 | 가격·투표·시간이 같은 위시 2개 | 각 정렬 적용, 여러 번 새로고침 | 항상 `wishId` 오름차순으로 같은 순서 | – | |
+| FEED-08 | Friends 탭 (팔로워) | B가 A 팔로우 | `observeWishFeed(B, Friends)` | **W6만** 노출 | – | |
+| FEED-09 | Friends 탭 (비팔로워) | C는 A 팔로우 안 함 | `observeWishFeed(C, Friends)` / `scope = null` | 빈 목록 / W6 미노출 | – | |
+| FEED-10 | 카테고리 필터 | W4 = Home | `category = WishCategory.Home` | W4만 | – | |
+| FEED-11 | 실시간 반영 | B 피드 구독 중 | C가 W2에 투표 | B 화면 W2 카운트 자동 갱신, 정렬 즉시 재적용 | `wishes/W2.buyCount` 증가 | |
+| FEED-12 | 비로그인 피드 차단 | 로그아웃 | `observeWishFeed(null)` 구독 | Flow가 `PERMISSION_DENIED`로 종료 | – | |
+| FEED-13 | 다중 이미지 / USD 매핑 | `imageUrls` 7개(빈 값 1개 포함), `currencyCode = ""` | 피드 조회 | `photoUriStrings` 5개 · `currencyCode = "USD"` · 가격 $249 표시 | – | |
+
+## 3. 위시 작성 / 투표 / 포인트 / 마감 차단
+
+| ID | 시나리오 | 사전 조건 | 실행 절차 | 기대 결과 | 기대 DB 상태 · 포인트 | 결과 |
+|---|---|---|---|---|---|---|
+| WISH-01 | 위시 작성 (30P 차감) | A 100P | 이미지 2장 업로드 → `createWishWithPointDeduction(dto)` | 새 `wishId` 반환 | `wishes/{id}` 생성 (`imageUrls` 2개, `imageUrl` = 첫 장, `currencyCode = USD`, `status = VOTING`) · A **-30P** · `Wish posted ({title})` | |
+| WISH-02 | 포인트 부족 | A 20P | 위시 작성 | `Not enough points. (Balance: 20P, required: 30P)` | 위시·내역 생성 안 됨, 포인트 그대로 | |
+| WISH-03 | 위시 삭제 권한 | W1 작성자 A | B가 `deleteWish(W1, B)` / A가 `deleteWish(W1, A)` | B: `You can only delete your own wishes.` / A: 성공 | A 시도 후 `wishes/W1` 삭제 | |
+| VOTE-01 | 최초 투표 | B 미투표, W1 마감 전 | `voteWish(W1, B, Buy)` | `Result.success(10)` | `W1.buyCount` +1 · `wishes/W1/votes/B` `{choice: BUY, updatedAt: 0}` · `users/B/userVotes/W1` · B **+10P** `Voted` · `users/A/alerts` 에 **VOTE** 알림 (`@{B} voted Buy on your wish`) | |
+| VOTE-02 | 투표 + 댓글 | C 미투표 | `submitVoteAndComment(W1, C, ..., "BYE", "Do you need it?")` | `Result.success(20)` | `byeCount` +1 · 댓글 1개 (`voteChoice: BYE`) · `commentCount` +1 · C **+20P** `Voted and commented` · A에게 VOTE 알림 | |
+| VOTE-03 | Buy → Bye 전환 | VOTE-01 완료 | `voteWish(W1, B, Bye)` | `Result.success(0)` | `buyCount` -1, `byeCount` +1 · `votes/B.choice = BYE`, `updatedAt` > 0, `createdAt` 유지 · **포인트 변화 없음, 알림 생성 안 됨** | |
+| VOTE-04 | Bye → Buy 재전환 | VOTE-03 완료 | `voteWish(W1, B, Buy)` | `0` | 카운트가 VOTE-01 직후와 같아짐 · 포인트·알림 없음 | |
+| VOTE-05 | 같은 선택 재투표 | B = Buy | `voteWish(W1, B, Buy)` | `0` | 변화 없음 | |
+| VOTE-06 | 전환 + 댓글 | B = Buy | `submitVoteAndComment(..., "BYE", "Changed my mind")` | `0` | 카운트 전환 · 댓글 추가 · `commentCount` +1 · **포인트 없음** | |
+| VOTE-07 | **마감 후 최초 투표 차단** | W7 `deadlineMillis` = 과거 | C가 `voteWish(W7, C, Buy)` | `Voting has ended for this wish.` | 변화 없음 (카운트·포인트·알림·votes 문서) | |
+| VOTE-08 | **마감 후 전환 차단** | B가 마감 전 W7에 Buy | 마감 후 `voteWish(W7, B, Bye)` | `Voting has ended for this wish.` | `votes/B.choice` = BUY 유지 | |
+| VOTE-09 | 마감 없음 | W5 `deadlineMillis = 0` | 언제든 투표 | 성공 | 정상 반영 | |
+| VOTE-10 | 잘못된 선택값 | – | `submitVoteAndComment(..., choice = "MAYBE")` | `Vote choice must be BUY or BYE.` | 변화 없음 | |
+| VOTE-11 | 없는 위시 | – | `voteWish("no-such-id", B, Buy)` | `Wish not found.` | – | |
+| VOTE-12 | 본인 글 투표 | A가 W1에 투표 | `voteWish(W1, A, Buy)` | `10` (현행 정책) | 카운트·포인트 반영 · **알림은 생성 안 됨** | |
+| VOTE-13 | 규칙: 타인 명의 투표 차단 | B 로그인 | `wishes/W1/votes/C` 문서 직접 쓰기 | `PERMISSION_DENIED` | – | |
+
+## 4. 댓글 / AI 요약 캐시 / Undo
+
+| ID | 시나리오 | 사전 조건 | 실행 절차 | 기대 결과 | 기대 DB 상태 | 결과 |
+|---|---|---|---|---|---|---|
+| CMT-01 | 댓글 작성 | – | `addComment(W2, B, "jisoo", content = "Go for it")` | `commentId` 반환 · `observeComments` 맨 아래에 표시 | `comments/{id}` 생성 · `W2.commentCount` +1 | |
+| CMT-02 | 빈 댓글 | – | `addComment(..., content = "   ")` | `Please enter a comment.` | 변화 없음 | |
+| CMT-03 | 본인 댓글 수정 | CMT-01 | `updateComment(W2, id, B, "Edited")` | 성공 | `content = "Edited"` · `W2.aiSummaryUpdatedAt = 0` | |
+| CMT-04 | 타인 댓글 수정/삭제 | CMT-01 | C가 `updateComment` / `deleteComment` | `You can only edit your own comments.` / `You can only delete your own comments.` | 변화 없음 | |
+| CMT-05 | 삭제 → Undo | 댓글 3개 중 가운데 삭제 | `deleteComment` → 스낵바 Undo → `restoreComment(snapshot, B)` | 삭제 시 `DeletedCommentSnapshot` 반환 · 복구 후 **원래 위치(가운데)** 에 표시 | 삭제: 문서 삭제, `commentCount` -1, `aiSummaryUpdatedAt = 0` / 복구: **같은 `commentId`·`createdAt`** 으로 재생성, `commentCount` +1 | |
+| CMT-06 | Undo 중복 호출 | CMT-05 복구 완료 | 같은 snapshot으로 `restoreComment` 재호출 | 성공 (no-op) | `commentCount` **추가 증가 없음**, 댓글 1개 | |
+| CMT-07 | 타인이 복구 시도 | B의 snapshot | C가 `restoreComment(snapshot, C)` | `You can only restore your own comments.` | 변화 없음 | |
+| CMT-08 | `commentCount` 하한 | `commentCount = 0`인데 댓글 존재 (불일치 데이터) | 댓글 삭제 | 성공 | `commentCount = 0` (음수 안 됨) | |
+| CMT-09 | 내 댓글 목록 | B가 W1·W2에 댓글 | `getMyComments(B)` | 최신순 `OwnedComment` 목록, 각 항목에 `wish` 포함 | – | |
+| CMT-10 | 삭제된 위시의 댓글 제외 | B 댓글이 달린 위시 삭제 | `getMyComments(B)` | 해당 댓글 미포함 | – | |
+| AI-01 | 댓글 없는 요약 | 새 위시 | `summarizeWishComments(id)` | `No comments to summarize yet.` | `aiCommentSummary` 저장 · `aiSummaryUpdatedAt` = 현재 시각 | |
+| AI-02 | 요약 생성 | 댓글 3개 (BUY 2, BYE 1) | `summarizeWishComments(id)` | `3 comments (Buy 2 · Bye 1). Latest: "..."` (최신 댓글 80자 초과 시 `...`) | 요약·시각 갱신 | |
+| AI-03 | 캐시 반환 | AI-02 직후 | 다시 호출 | 같은 문자열 | **`aiSummaryUpdatedAt` 변화 없음** (Firestore 쓰기 없음) | |
+| AI-04 | 새 댓글 후 재생성 | AI-03 | 댓글 추가 → 호출 | `4 comments ...` | `aiSummaryUpdatedAt` 갱신 | |
+| AI-05 | 수정/삭제/복구 후 무효화 | AI-04 | 댓글 수정 → 호출 | 재생성된 요약 | 수정 시 `aiSummaryUpdatedAt = 0` → 호출 후 새 시각 | |
+| AI-06 | 강제 새로고침 | 캐시 최신 | `summarizeWishComments(id, forceRefresh = true)` | 재생성 | `aiSummaryUpdatedAt` 갱신 | |
+| AI-07 | 타인 위시 요약 (규칙) | C 로그인, A의 위시 | `summarizeWishComments(id)` | 성공 | `aiCommentSummary`, `aiSummaryUpdatedAt`만 변경 허용 | |
+
+## 5. 구매 확정 / 알림
+
+| ID | 시나리오 | 사전 조건 | 실행 절차 | 기대 결과 | 기대 DB 상태 · 포인트 · 알림 | 결과 |
+|---|---|---|---|---|---|---|
+| RES-01 | 최초 구매 확정 (BOUGHT) | W1: B=Buy, C=Bye 투표 | A가 `completePurchaseReview(W1, A, 4f, "Worth every penny.", finalStatus = "BOUGHT")` | `Result.success(15)` | `W1.status = BOUGHT`, `satisfactionRating = 4.0`, `purchaseReview` 저장 · A **+15P** `Purchase review bonus` · `users/B/alerts`, `users/C/alerts`에 **RESULT** 알림 각 1개 | |
+| RES-02 | RESULT 알림 내용 | RES-01 | B·C 알림 문서 확인 | message `@{A} posted the result for AirPods Pro (2nd gen)` | B: `voterChoice = BUY` (일치) / C: `voterChoice = BYE` (불일치) · `resultStatus = BOUGHT` · `satisfactionRating = 4.0` · `purchaseReview` 동일 · `isRead = false` | |
+| RES-03 | UI 일치 표시 | RES-02 | 알림 화면에서 B·C 확인 | B: `You voted Buy · matched the result` / C: `You voted Bye · unmatched the result` | – | |
+| RES-04 | NOT_BOUGHT 결과 | W4: B=Bye | A가 `finalStatus = "NOT_BOUGHT"`로 등록 | `15` | B 알림 `voterChoice = BYE`, `resultStatus = NOT_BOUGHT` → 일치 | |
+| RES-05 | 후기 수정 (재호출) | RES-01 완료 | A가 같은 위시에 다시 `completePurchaseReview(..., 5f, "Updated")` | `Result.success(0)` | 후기·별점 갱신 · **포인트·알림 추가 생성 없음** | |
+| RES-06 | 작성자 아님 | – | B가 `completePurchaseReview(W1, B, ...)` | `Only the author can post the purchase result.` | 변화 없음 | |
+| RES-07 | 잘못된 상태값 | – | `finalStatus = "MAYBE"` | `Final status must be BOUGHT or NOT_BOUGHT.` | 변화 없음 | |
+| RES-08 | 작성자 본인 투표 제외 | A도 W1에 투표 | RES-01 수행 | – | A에게는 RESULT 알림 생성 안 됨 | |
+| RES-09 | 프로필 후기 목록 | RES-01, RES-04 | `getUserWishesAndReviews(A, B)` | `reviews` = W1(Bought), W4(NotBought) · `VOTING` 위시는 미포함 | – | |
+| RES-10 | 프로필 친구 공개 글 | B는 A 팔로우, C는 아님 | `getUserWishesAndReviews(A, B)` / `(A, C)` | B: W6 포함 / C: W6 미포함 | – | |
+| ALT-01 | 알림 목록 최신순 | VOTE·RESULT 알림 다수 | `observeAlerts(A)` | `createdAt` 내림차순 | – | |
+| ALT-02 | 읽음 처리 | 안 읽은 알림 | `markAlertAsRead(B, alertId)` → 앱 재시작 후 다시 조회 | `isRead = true` 유지 (재조회 후에도) | Firestore 필드 `isRead: true` (필드명 `read` 아님) | |
+| ALT-03 | 규칙: 타인 알림 열람 차단 | – | C가 `users/B/alerts` 조회 | `PERMISSION_DENIED` | – | |
+| ALT-04 | 규칙: 위장 알림 차단 | – | C가 `actorId = B`로 `users/A/alerts`에 문서 생성 | `PERMISSION_DENIED` | – | |
+| ALT-05 | 규칙: 알림 필드 변조 차단 | – | B가 본인 알림의 `message` 수정 | `PERMISSION_DENIED` (`isRead`만 허용) | – | |
+
+## 6. 이미지 업로드 / 신고 / 숨김 / 팔로우
+
+| ID | 시나리오 | 사전 조건 | 실행 절차 | 기대 결과 | 기대 DB / Storage 상태 | 결과 |
+|---|---|---|---|---|---|---|
+| IMG-01 | 위시 이미지 업로드 | A 로그인, 2MB JPEG | `uploadWishImage(A, uri)` | 다운로드 URL 반환 | Storage `wish_images/A/{uuid}.jpg`, contentType `image/jpeg` | |
+| IMG-02 | 5MB 이상 차단 | 6MB 이미지 | 업로드 | `StorageException` (권한 거부) | 파일 생성 안 됨 | |
+| IMG-03 | 타인 경로 업로드 차단 | A 로그인 | `uploadWishImage(B, uri)` | `StorageException` (권한 거부) | 파일 생성 안 됨 | |
+| IMG-04 | 비로그인 읽기/쓰기 차단 | 로그아웃 | Storage SDK로 `wish_images/...` 읽기·쓰기 | 권한 거부 | – | |
+| IMG-05 | 허용되지 않은 경로 | 로그인 | `other/test.jpg` 업로드 | 권한 거부 | – | |
+| IMG-06 | 6장 이상 첨부 | 이미지 6개 URL | `createWishWithPointDeduction(dto(imageUrls = 6개))` | 성공 | 저장된 `imageUrls` **5개** | |
+| HIDE-01 | 숨김 | B 피드에 W2 노출 | `hideWish(B, W2)` | 성공 · 피드에서 W2 즉시 사라짐 | `users/B/hiddenWishes/W2 {wishId, hiddenAt}` | |
+| HIDE-02 | 숨김 목록 | W2, W3 순서로 숨김 | `getHiddenWishes(B)` | W3, W2 (최근 숨김순) · `localVote` 반영 | – | |
+| HIDE-03 | 숨김 해제 | HIDE-01 | `unhideWish(B, W2)` | 피드에 W2 다시 노출 | 문서 삭제 | |
+| HIDE-04 | 숨김은 본인에게만 | HIDE-01 | C 피드 확인 | W2 노출 | – | |
+| RPT-01 | 신고 접수 | – | `reportTarget(B, "comment", commentId, W1, "Spam")` | `reportId` 반환 | `reports/{id}` `{targetType: "COMMENT", status: "PENDING", reporterId: B}` | |
+| RPT-02 | 빈 사유 | – | `reason = "  "` | `Please enter a reason for the report.` | 생성 안 됨 | |
+| RPT-03 | 규칙: 신고 열람/위장 차단 | – | `reports` 조회 / `reporterId = C`로 생성 | `PERMISSION_DENIED` | – | |
+| FOL-01 | 팔로우 토글 | B → A 미팔로우 | `toggleFollow(B, A)` 두 번 | `true` → `false` | `users/B.followingIds`, `users/A.followerIds` 동시 추가/제거 | |
+| FOL-02 | 자기 자신 | – | `toggleFollow(B, B)` | `You cannot follow yourself.` | 변화 없음 | |
+| FOL-03 | 규칙: 타인 문서 변조 차단 | B 로그인 | `users/A.points`를 직접 수정 | `PERMISSION_DENIED` (`followerIds`만 허용) | – | |
+| PNT-01 | 포인트 내역 | 위 시나리오 진행 후 | `observePointHistory(B)` | 최신순, `reason`/`amount`가 위 표와 일치 | – | |
+
+---
+
+## 7. 회귀 체크 (릴리즈 전 최소 세트)
+
+- [ ] `./gradlew testDebugUnitTest assembleDebug` 통과
+- [ ] AUTH-01, AUTH-03, AUTH-09
+- [ ] FEED-01 ~ FEED-06, FEED-08
+- [ ] WISH-01, WISH-02, VOTE-01, VOTE-03, VOTE-07
+- [ ] CMT-05, CMT-06, AI-02, AI-03
+- [ ] RES-01, RES-02, RES-05, ALT-02
+- [ ] IMG-01, IMG-02, HIDE-01

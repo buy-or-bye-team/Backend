@@ -239,6 +239,7 @@ fun observeWishes(category: String? = null, sortByPopular: Boolean = false): Flo
        category: WishCategory? = null,
        sort: FeedSortOption = FeedSortOption.Newest          // sortByPopular: Boolean 대체
    ): Flow<List<Wish>>
+🆕 fun observeWishById(wishId: String, currentUserId: String?): Flow<Wish?>             // WishDetailScreen, localVote 포함, 삭제 시 null
 suspend fun toggleLikeWish(wishId: String, userId: String): Result<Boolean>            // true = 좋아요 상태
 ✏️ suspend fun submitVoteAndComment(
        wishId: String, voterId: String, voterNickname: String, voterProfileUrl: String,
@@ -254,6 +255,7 @@ suspend fun addComment(wishId: String, authorId: String, authorNickname: String,
 suspend fun deleteWish(wishId: String, authorId: String): Result<Unit>
 🆕 suspend fun getHiddenWishes(userId: String): Result<List<Wish>>                     // NotInterestedScreen
 🆕 suspend fun getMyComments(userId: String): Result<List<OwnedComment>>               // MyCommentsScreen
+🆕 suspend fun getMyVotedWishes(userId: String): Result<List<Wish>>                    // MyPage "My votes", 최근 투표순, 삭제된 위시 제외
 🆕 suspend fun getUserWishesAndReviews(userId: String, viewerId: String?): Result<UserWishesAndReviews> // UserProfileScreen
 🆕 suspend fun summarizeWishComments(wishId: String, forceRefresh: Boolean = false): Result<String>
 ```
@@ -412,14 +414,16 @@ fun onCommentUndoDelete() = viewModelScope.launch {
 | 화면 | 호출 |
 |---|---|
 | MyCommentsScreen | `getMyComments(uid)` → `OwnedComment(commentId, wish, content)` |
+| MyPage "My votes" 탭 | `getMyVotedWishes(uid)` → `Wish.localVote`가 내 선택 (Buy/Bye 전환 시각 기준 최신순) |
+| WishDetailScreen | `observeWishById(wishId, uid)` 구독 → `null`이면 삭제된 위시로 처리 |
 | NotInterestedScreen | `getHiddenWishes(uid)` (최근 숨김순) / 해제 `unhideWish(uid, wishId)` |
 | 카드 메뉴 "Not interested" | `hideWish(uid, wishId)` → 피드 Flow에서 자동 제외 |
 | UserProfileScreen | `getUserWishesAndReviews(userId = 대상, viewerId = uid)` |
 | 신고 | `reportTarget(uid, targetType = "WISH" | "COMMENT", targetId, wishId, reason)` |
 | Points | `observePointHistory(uid)` |
-| Friends | `toggleFollow(uid, targetId)`, `getUsersByIds(ids)` |
+| Friends | `toggleFollow(uid, targetId)`, `getUsersByIds(ids)` — 검색창은 팔로잉/팔로워 목록 안에서 닉네임을 로컬 필터링 (전체 유저 검색 API 없음) |
 
-> `getMyComments` / `getHiddenWishes` / `getUserWishesAndReviews`는 **1회 조회(suspend)** 입니다. 화면 진입 시 또는 당겨서 새로고침 시 다시 호출하세요.
+> `getMyComments` / `getMyVotedWishes` / `getHiddenWishes` / `getUserWishesAndReviews`는 **1회 조회(suspend)** 입니다. 화면 진입 시 또는 당겨서 새로고침 시 다시 호출하세요.
 
 ---
 

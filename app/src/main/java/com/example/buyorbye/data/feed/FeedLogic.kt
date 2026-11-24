@@ -132,3 +132,22 @@ object StubCommentSummarizer : CommentSummarizer {
         return "${visible.size} $noun (Buy $buyCount · Bye $byeCount). Latest: \"$quote\""
     }
 }
+
+/** A user's vote on one wish, as stored in users/{uid}/userVotes/{wishId}. */
+data class UserVoteRecord(
+    val wishId: String,
+    val choice: VoteChoice,
+    val votedAtMillis: Long
+)
+
+/** When the vote was last cast or switched (updatedAt is 0 until the first switch). */
+fun lastVotedAtMillis(createdAt: Long, updatedAt: Long): Long = maxOf(createdAt, updatedAt)
+
+/**
+ * Orders "My votes": latest vote first (ties broken by wish id for a stable order),
+ * dropping votes whose wish no longer exists.
+ */
+fun latestVotesFirst(records: List<UserVoteRecord>, existingWishIds: Set<String>): List<UserVoteRecord> =
+    records
+        .filter { it.wishId in existingWishIds }
+        .sortedWith(compareByDescending<UserVoteRecord> { it.votedAtMillis }.thenBy { it.wishId })

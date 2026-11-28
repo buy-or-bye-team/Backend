@@ -2,9 +2,24 @@ package com.example.buyorbye.data.feed
 
 import java.time.Instant
 
-enum class FeedScope {
-    Public,
-    Friends
+/**
+ * Who can see a wish. Stored in Firestore `wishes.visibility` as "ALL" (Everyone) / "FRIENDS" (Followers).
+ * - Everyone: every signed-in user.
+ * - Followers: the author and the users who follow the author.
+ */
+enum class WishVisibility {
+    Everyone,
+    Followers
+}
+
+/**
+ * Home feed tabs. Only wishes that are still open for voting appear on either tab.
+ * - Following: wishes by users I follow (any visibility), excluding my own.
+ * - All: every wish I can see, including my own.
+ */
+enum class HomeFeedTab {
+    Following,
+    All
 }
 
 enum class WishCategory {
@@ -30,7 +45,7 @@ enum class VoteChoice {
 data class Wish(
     val id: String,
     val authorNickname: String,
-    val scope: FeedScope,
+    val visibility: WishVisibility,
     val category: WishCategory,
     val title: String,
     val priceMinorUnits: Long,
@@ -46,7 +61,15 @@ data class Wish(
     val localVote: VoteChoice? = null,
     val authorUserId: String? = null,
     val aiCommentSummary: String = "",
-    val aiSummaryUpdatedAt: Instant? = null
+    val aiSummaryUpdatedAt: Instant? = null,
+    /** Voting while the result is pending; Bought / NotBought once the author posts the result. */
+    val purchaseStatus: PurchaseStatus = PurchaseStatus.Voting,
+    /**
+     * False when the viewer can no longer open this wish (a Followers wish whose author they no
+     * longer follow). Lists such as My votes keep showing the row, but it must not open the detail.
+     */
+    val isAccessible: Boolean = true,
+    val isLikedByCurrentUser: Boolean = false
 ) {
     val totalVotes: Long
         get() = buyVotes.toLong() + byeVotes.toLong()

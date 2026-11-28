@@ -161,11 +161,13 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 | CMT-10 | 삭제된 위시의 댓글 제외 | B 댓글이 달린 위시 삭제 | `getMyComments(B)` | 해당 댓글 미포함 | – | |
 | CMT-11 | 마감 후 댓글 작성 허용 | W7 마감, 결과 미등록 | `addComment(W7, C, ...)` / 작성자 A가 `addComment(W7, A, ...)` | 둘 다 성공 | 댓글 2개 추가 | |
 | CMT-12 | **결과 확정 후 댓글 차단** | W5 결과 확정 | `addComment(W5, C, ...)` | `Comments are closed because the result has been posted.` | 변화 없음 | |
-| CMT-13 | **마감 후 댓글 삭제 차단** | W7 마감, B의 댓글 있음 | `deleteComment(W7, id, B)` | `Comments can no longer be deleted after voting ends.` | 댓글·`commentCount` 그대로 | |
-| CMT-14 | **결과 확정 후 댓글 삭제 차단** | W5 결과 확정, B의 댓글 있음 | `deleteComment(W5, id, B)` | `Comments can no longer be deleted after voting ends.` | 그대로 | |
-| CMT-15 | **마감 후 Undo 차단** | 마감 직전 댓글 삭제 → 마감 후 Undo | `restoreComment(snapshot, B)` | `Comments can no longer be restored after voting ends.` | 복구 안 됨 | |
-| CMT-16 | 마감 후 댓글 수정 | W7 마감, B의 댓글 | `updateComment(W7, id, B, "Edited")` | 성공 (수정은 허용) | `content` 변경 | |
-| CMT-17 | 규칙: 결과 확정 후 직접 쓰기 | W5 결과 확정 | 클라이언트 SDK로 `wishes/W5/comments/x` 생성 / 마감된 W7 댓글 `delete` | 둘 다 `PERMISSION_DENIED` | 변화 없음 | |
+| CMT-13 | **마감 후 댓글 삭제 허용** | W7 마감, 결과 미등록, B의 댓글 있음 | `deleteComment(W7, id, B)` | 성공 · `DeletedCommentSnapshot` 반환 | 댓글 삭제 · `commentCount` -1 | |
+| CMT-14 | **결과 확정 후 댓글 삭제 차단** | W5 결과 확정, B의 댓글 있음 | `deleteComment(W5, id, B)` | `Comments can no longer be deleted after the result is posted.` | 그대로 | |
+| CMT-15 | **결과 확정 후 Undo 차단** | 댓글 삭제 → 작성자가 결과 등록 → Undo | `restoreComment(snapshot, B)` | `Comments can no longer be restored after the result is posted.` | 복구 안 됨 | |
+| CMT-15b | 마감 후 Undo 허용 | W7 마감, 결과 미등록, CMT-13 직후 | `restoreComment(snapshot, B)` | 성공 | 같은 `commentId`로 복구 · `commentCount` +1 | |
+| CMT-16 | 마감 후 댓글 수정 허용 | W7 마감, 결과 미등록, B의 댓글 | `updateComment(W7, id, B, "Edited")` | 성공 | `content` 변경 | |
+| CMT-16b | **결과 확정 후 댓글 수정 차단** | W5 결과 확정, B의 댓글 | `updateComment(W5, id, B, "Edited")` | `Comments can no longer be edited after the result is posted.` | 그대로 | |
+| CMT-17 | 규칙: 결과 확정 후 직접 쓰기 | W5 결과 확정 | 클라이언트 SDK로 `wishes/W5/comments/x` 생성 / W5 댓글 `update`·`delete` | 모두 `PERMISSION_DENIED` (마감됐지만 결과 미등록인 W7 댓글 `update`·`delete`는 허용) | 변화 없음 | |
 | AI-01 | 댓글 없는 요약 | 새 위시 | `summarizeWishComments(id)` | `No comments to summarize yet.` | `aiCommentSummary` 저장 · `aiSummaryUpdatedAt` = 현재 시각 | |
 | AI-02 | 요약 생성 | 댓글 3개 (BUY 2, BYE 1) | `summarizeWishComments(id)` | `3 comments (Buy 2 · Bye 1). Latest: "..."` (최신 댓글 80자 초과 시 `...`) | 요약·시각 갱신 | |
 | AI-03 | 캐시 반환 | AI-02 직후 | 다시 호출 | 같은 문자열 | **`aiSummaryUpdatedAt` 변화 없음** (Firestore 쓰기 없음) | |
@@ -231,7 +233,7 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 - [ ] AUTH-01, AUTH-03, AUTH-09
 - [ ] FEED-01 ~ FEED-06, FEED-08, FEED-09, FEED-09c, FEED-09d, FEED-09e
 - [ ] WISH-01, WISH-02, VOTE-01, VOTE-03, VOTE-07, VOTE-09b, VOTE-12, VOTE-15
-- [ ] ACC-01, LIKE-01, CMT-12, CMT-13, RES-08b, RPT-01b, END-01
+- [ ] ACC-01, LIKE-01, CMT-12, CMT-13, CMT-16b, RES-08b, RPT-01b, END-01
 - [ ] DTL-01, DTL-03, DTL-05, MYV-01, MYV-03
 - [ ] CMT-05, CMT-06, AI-02, AI-03
 - [ ] RES-01, RES-02, RES-05, ALT-02

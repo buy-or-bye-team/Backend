@@ -75,7 +75,8 @@ fun isResultPosted(status: PurchaseStatus): Boolean = status != PurchaseStatus.V
 
 /**
  * A wish is closed once its deadline passes or its result is posted. Closed wishes accept no
- * votes or vote changes, leave the home feed, and their comments can no longer be deleted or restored.
+ * votes or vote changes and leave the home feed. Comments follow [isResultPosted] only: they can be
+ * written, edited, deleted and restored after the deadline until the result is posted.
  */
 fun isWishClosed(status: PurchaseStatus, deadlineMillis: Long, nowMillis: Long): Boolean =
     isResultPosted(status) || isVotingClosed(deadlineMillis, nowMillis)

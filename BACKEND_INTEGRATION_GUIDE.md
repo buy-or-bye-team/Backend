@@ -22,8 +22,8 @@
   - 두 탭 모두 **마감됐거나 구매 결과가 등록된 글은 홈에서 뺍니다**(정책 P3). 이런 글은 프로필과 마이페이지 목록에는 계속 나옵니다.
 - **접근 권한이 만료된 위시**: `getMyVotedWishes` / `getMyComments` / `getLikedWishes` / `getHiddenWishes` / `observeWishById`가 그 위시를 목록에서 빼지 않고 `wish.isAccessible = false`로 내려줍니다. **`false`이면 행은 보여주되 눌러도 상세로 이동하지 마세요**(§5-8).
 - 🆕 **`getLikedWishes(userId)`**: My page > Liked 화면용입니다.
-- 구매 결과 확정 후에는 **투표, 투표 변경, 새 댓글을 막습니다.** Repository 검사와 Firestore 규칙 모두 막습니다.
-- **마감 후(또는 결과 확정 후)에는 댓글 삭제와 삭제 Undo(`restoreComment`)를 막습니다.** 결과 확정 전이라면 마감 후에도 새 댓글은 쓸 수 있습니다.
+- 구매 결과 확정 후에는 **투표, 투표 변경, 댓글 작성·수정·삭제·삭제 Undo(`restoreComment`)를 모두 막습니다.** Repository 검사와 Firestore 규칙 모두 막습니다.
+- 마감은 **투표 종료 시점**입니다. 마감 후에는 투표만 막히고, 결과 확정 전이라면 댓글 작성·수정·삭제·Undo는 모두 할 수 있습니다.
 - 마감 판정은 Firestore 규칙에서 **서버 시각(`request.time`)**으로도 검사합니다(P1).
 - RESULT 알림은 결과 등록 시점에 그 위시를 볼 수 있는 투표자에게만 보냅니다.
 - 게시글(WISH) 신고 시 신고자의 화면에서 그 위시를 자동으로 숨깁니다(P10).
@@ -438,7 +438,7 @@ fun onCommentUndoDelete() = viewModelScope.launch {
 ```
 
 - **댓글 작성 조건**: 구매 결과가 확정되면 `"Comments are closed because the result has been posted."`로 실패합니다. 결과 확정 전이라면 마감 후에도, 위시 작성자 본인도 댓글을 쓸 수 있습니다.
-- **댓글 삭제 · Undo 조건**: 마감 후이거나 결과가 확정되면 `deleteComment`는 `"Comments can no longer be deleted after voting ends."`, `restoreComment`는 `"Comments can no longer be restored after voting ends."`로 실패합니다. 이때는 삭제 버튼을 숨기세요. (댓글 수정은 계속 허용)
+- **댓글 수정 · 삭제 · Undo 조건**: 구매 결과가 확정되면 `updateComment`는 `"Comments can no longer be edited after the result is posted."`, `deleteComment`는 `"Comments can no longer be deleted after the result is posted."`, `restoreComment`는 `"Comments can no longer be restored after the result is posted."`로 실패합니다. 이때는 수정·삭제 버튼을 숨기세요. 결과 확정 전이라면 마감 후에도 모두 허용됩니다.
 - **`commentCount`는 서버가 관리**합니다. Mock의 `incrementCommentCount` / `decrementCommentCount` 호출은 제거하세요.
 - 같은 스냅샷으로 `restoreComment`를 두 번 호출해도 댓글·카운트가 중복되지 않습니다.
 - 댓글 목록은 `observeComments(wishId, currentUserId = uid)`로 구독하면 `isOwnedByCurrentUser`가 채워집니다.
@@ -499,7 +499,7 @@ UI에 그대로 노출해도 되는 영문 메시지입니다. (현재 타입화
 | 위시 | `Wish not found.` · `Not enough points. (Balance: {n}P, required: {m}P)` · `You can only delete your own wishes.` |
 | 투표 | `Vote choice must be BUY or BYE.` · `Voting has ended for this wish.` · `Voting is closed because the result has been posted.` · `You cannot vote on your own wish.` |
 | 공개 범위 | `This wish is only visible to followers.` (투표 · 댓글 작성) |
-| 댓글 | `Please enter a comment.` · `Please enter the updated comment.` · `Comment not found.` · `You can only edit your own comments.` · `You can only delete your own comments.` · `You can only restore your own comments.` · `Comments are closed because the result has been posted.` · `Comments can no longer be deleted after voting ends.` · `Comments can no longer be restored after voting ends.` |
+| 댓글 | `Please enter a comment.` · `Please enter the updated comment.` · `Comment not found.` · `You can only edit your own comments.` · `You can only delete your own comments.` · `You can only restore your own comments.` · `Comments are closed because the result has been posted.` · `Comments can no longer be edited after the result is posted.` · `Comments can no longer be deleted after the result is posted.` · `Comments can no longer be restored after the result is posted.` |
 | 구매 확정 | `Final status must be BOUGHT or NOT_BOUGHT.` · `Only the author can post the purchase result.` |
 | 소셜 | `You cannot follow yourself.` · `Current user profile not found.` · `Target user profile not found.` · `Please enter a reason for the report.` |
 
@@ -518,7 +518,7 @@ users/{uid}                        UserDto                                 # 로
   └─ alerts/{alertId}              AlertDto                                # 수신자만 read, isRead만 수정
 wishes/{wishId}                    WishDto                                 # 작성자 전체 수정, 타인은 카운터/좋아요/AI요약만
   ├─ votes/{voterUid}              VoteDto                                 # 본인 투표만 작성, 위시 작성자 불가, 마감(서버 시각)·결과 확정 후 불가
-  └─ comments/{commentId}          CommentDto                              # 본인 댓글만 작성(결과 확정 후 불가)/수정(content)/삭제(마감·결과 확정 후 불가)
+  └─ comments/{commentId}          CommentDto                              # 본인 댓글만 작성/수정(content)/삭제 (모두 결과 확정 후 불가)
 reports/{reportId}                 { reporterId, targetType, targetId, wishId, reason, status: "PENDING", createdAt }  # 생성만
 
 Storage
@@ -540,7 +540,7 @@ Cloud Functions (`functions/`): `sendEndingAlerts` — 10분마다 실행, 마�
 | 닉네임 변경 전파 | `wishes.authorNickname`, `comments.authorNickname`은 작성 당시 값 | 닉네임 변경 후 과거 글/댓글은 이전 닉네임으로 표시 |
 | ENDING 알림 | Cloud Function이 10분 주기로 생성 | 마감 1시간 전 알림이 최대 10분 늦을 수 있음. 앱 푸시(FCM)는 없음 |
 | 포인트 무결성 | 클라이언트가 트랜잭션으로 직접 증감 | 악의적 클라이언트의 조작은 규칙만으로 차단 불가 (Cloud Functions 이전 필요) |
-| 마감 판정 | Repository는 단말 시각, Firestore 규칙은 서버 시각 | 단말 시계를 조작해도 투표·댓글 삭제는 규칙에서 거부됨 (오류 메시지는 `PERMISSION_DENIED`) |
+| 마감 판정 | Repository는 단말 시각, Firestore 규칙은 서버 시각 | 단말 시계를 조작해도 마감 후 투표는 규칙에서 거부됨 (오류 메시지는 `PERMISSION_DENIED`) |
 | 공개 범위 서버 강제 | 규칙은 위시 읽기를 로그인 사용자 전체에 허용 | Followers 글은 앱 화면에서만 걸러짐 (정책 문서 6장, 현 상태 유지) |
 | Liked 정렬 | 좋아요 시각을 저장하지 않음 | Liked 목록은 좋아요 순서가 아니라 위시 작성 최신순 |
 | AI 요약 | `StubCommentSummarizer` (로컬 문자열 조합) | 외부 AI API 연동 시 `CommentSummarizer` 구현만 교체 |

@@ -141,14 +141,14 @@ service cloud.firestore {
         allow create: if signedIn()
           && request.resource.data.authorId == request.auth.uid
           && isResultPending(wishData(wishId));
+        // Comments can be edited and deleted after the deadline, but not once the result is posted.
         allow update: if signedIn()
           && resource.data.authorId == request.auth.uid
-          && changedOnly(['content']);
-        // Comments cannot be deleted after the deadline or once the result is posted.
+          && changedOnly(['content'])
+          && isResultPending(wishData(wishId));
         allow delete: if signedIn()
           && resource.data.authorId == request.auth.uid
-          && isResultPending(wishData(wishId))
-          && isBeforeDeadline(wishData(wishId));
+          && isResultPending(wishData(wishId));
       }
     }
 

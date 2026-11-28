@@ -506,7 +506,7 @@ class FirebaseFeedRepository(
         }
     }
 
-    // 8. 본인 댓글 수정 (AI 요약 캐시 무효화)
+    // 8. 본인 댓글 수정 (AI 요약 캐시 무효화). 구매 결과 등록 후에는 불가
     suspend fun updateComment(
         wishId: String,
         commentId: String,
@@ -529,6 +529,9 @@ class FirebaseFeedRepository(
                 if (existing.authorId != authorId) {
                     throw IllegalStateException("You can only edit your own comments.")
                 }
+                if (wishSnap.toWishDtoOrNull()?.hasPostedResult() == true) {
+                    throw IllegalStateException(ERROR_COMMENT_EDIT_RESULT_POSTED)
+                }
 
                 transaction.update(commentRef, "content", trimmed)
                 if (wishSnap.exists()) {
@@ -548,7 +551,7 @@ class FirebaseFeedRepository(
         val data: Map<String, Any?>
     )
 
-    // 9. 본인 댓글 삭제 (commentCount 차감 동기화) — Undo 복구용 스냅샷 반환. 마감·결과 등록 후에는 불가
+    // 9. 본인 댓글 삭제 (commentCount 차감 동기화) — Undo 복구용 스냅샷 반환. 구매 결과 등록 후에는 불가
     suspend fun deleteComment(
         wishId: String,
         commentId: String,
@@ -567,8 +570,8 @@ class FirebaseFeedRepository(
                 if (existing.authorId != authorId) {
                     throw IllegalStateException("You can only delete your own comments.")
                 }
-                if (wishSnap.toWishDtoOrNull()?.isClosedAt(System.currentTimeMillis()) == true) {
-                    throw IllegalStateException(ERROR_COMMENT_DELETE_CLOSED)
+                if (wishSnap.toWishDtoOrNull()?.hasPostedResult() == true) {
+                    throw IllegalStateException(ERROR_COMMENT_DELETE_RESULT_POSTED)
                 }
 
                 val currentCount = (wishSnap.getLong("commentCount") ?: 0L).toInt()
@@ -595,7 +598,7 @@ class FirebaseFeedRepository(
         }
     }
 
-    // 9-B. 삭제 직후 Undo — 본인 댓글만, 이미 복구된 경우 중복 증가 없이 무시. 마감·결과 등록 후에는 불가
+    // 9-B. 삭제 직후 Undo — 본인 댓글만, 이미 복구된 경우 중복 증가 없이 무시. 구매 결과 등록 후에는 불가
     suspend fun restoreComment(
         snapshot: DeletedCommentSnapshot,
         requesterId: String
@@ -613,8 +616,8 @@ class FirebaseFeedRepository(
                 val wish = wishSnap.toWishDtoOrNull()
                     ?: throw IllegalStateException("Wish not found.")
                 val commentSnap = transaction.get(commentRef)
-                if (!commentSnap.exists() && wish.isClosedAt(System.currentTimeMillis())) {
-                    throw IllegalStateException(ERROR_COMMENT_RESTORE_CLOSED)
+                if (!commentSnap.exists() && wish.hasPostedResult()) {
+                    throw IllegalStateException(ERROR_COMMENT_RESTORE_RESULT_POSTED)
                 }
                 if (!commentSnap.exists()) {
                     transaction.set(commentRef, snapshot.data)
@@ -964,8 +967,7 @@ class FirebaseFeedRepository(
     private fun WishDto.isViewableBy(viewerId: String?, viewerFollowingIds: Set<String>): Boolean =
         canViewWish(parseWishVisibility(visibility), authorId, viewerId, viewerFollowingIds)
 
-    private fun WishDto.isClosedAt(nowMillis: Long): Boolean =
-        isWishClosed(parsePurchaseStatus(status), deadlineMillis, nowMillis)
+    private fun WishDto.hasPostedResult(): Boolean = isResultPosted(parsePurchaseStatus(status))
 
     /** Emits the current time now and then every minute, so deadline-based filters re-run. */
     private fun clockFlow(): Flow<Long> = flow {
@@ -984,7 +986,8 @@ class FirebaseFeedRepository(
         const val ERROR_FOLLOWERS_ONLY = "This wish is only visible to followers."
         const val ERROR_VOTE_RESULT_POSTED = "Voting is closed because the result has been posted."
         const val ERROR_COMMENT_RESULT_POSTED = "Comments are closed because the result has been posted."
-        const val ERROR_COMMENT_DELETE_CLOSED = "Comments can no longer be deleted after voting ends."
-        const val ERROR_COMMENT_RESTORE_CLOSED = "Comments can no longer be restored after voting ends."
+        const val ERROR_COMMENT_EDIT_RESULT_POSTED = "Comments can no longer be edited after the result is posted."
+        const val ERROR_COMMENT_DELETE_RESULT_POSTED = "Comments can no longer be deleted after the result is posted."
+        const val ERROR_COMMENT_RESTORE_RESULT_POSTED = "Comments can no longer be restored after the result is posted."
     }
 }

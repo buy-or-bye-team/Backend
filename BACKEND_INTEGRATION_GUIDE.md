@@ -445,7 +445,7 @@ fun onCommentUndoDelete() = viewModelScope.launch {
 - **AI 요약**: 상세 화면 진입 시 `summarizeWishComments(wishId)` 호출 → 결과 문자열을 표시하세요.
   - Cloud Function `summarizeWishComments`가 OpenAI로 요약을 만들고 위시에 캐시합니다. 앱에는 API 키가 없습니다.
   - 요약이 최신이면 캐시를 바로 반환하므로 매번 호출해도 됩니다. 새로 만들 때는 몇 초 걸릴 수 있으니 로딩 표시를 넣어주세요.
-  - 댓글 작성·수정·삭제·복구 후 다음 호출에서 자동으로 다시 생성됩니다.
+  - 댓글 작성·수정·삭제·복구 시 Repository가 `aiSummaryUpdatedAt = 0`으로 캐시를 무효화하므로, 다음 호출에서 자동으로 다시 생성됩니다. 요약 생성 중에 댓글이 바뀌면 그 요약은 캐시에 저장하지 않습니다.
   - "다시 요약" 버튼이 있다면 `forceRefresh = true`. 과금 보호를 위해 마지막 요약 후 1분 안에는 캐시를 그대로 돌려줍니다.
   - 결과 예시: 영어 2~3문장 (예: `Most people lean Buy because you would use them daily, while a few ask whether you already own a similar pair.`) / 댓글 없음: `No comments to summarize yet.`
   - 실패 시 `Result.failure`의 메시지: `Could not summarize the comments. Please try again.` · `This wish is only visible to followers.` · `Wish not found.` · `Please sign in to continue.`
@@ -539,6 +539,7 @@ Cloud Functions (`functions/`):
   firebase functions:secrets:set OPENAI_API_KEY   # 프롬프트에 키 입력. 코드·파일에 키를 넣지 마세요
   ```
   모델 기본값은 `gpt-4o-mini`이며, `functions/.env`에 `OPENAI_MODEL=...`을 넣으면 코드 수정 없이 바꿀 수 있습니다.
+  `functions/.env`는 비밀이 아닌 설정이라 **커밋해서 팀이 같은 모델로 배포**하도록 합니다(배포 시 자동으로 읽힘). 키는 절대 `.env`에 넣지 말고 Secret으로만 관리하며, 로컬 전용 값은 git에 올라가지 않는 `functions/.env.local` · `functions/.secret.local`에 둡니다.
 
 ---
 

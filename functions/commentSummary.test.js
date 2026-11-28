@@ -85,3 +85,14 @@ test("requestOpenAiSummary fails on an HTTP error or an empty reply", async () =
   const empty = async () => ({ ok: true, json: async () => ({ choices: [] }) });
   await assert.rejects(requestOpenAiSummary({ apiKey: "k", model: "m", messages: [], fetchImpl: empty }), /empty/);
 });
+
+test("fingerprint changes when a comment is edited, deleted or added, not when the order changes", () => {
+  const { commentsFingerprint } = require("./commentSummary");
+  const a = { commentId: "a", createdAt: 1, content: "Buy it" };
+  const b = { commentId: "b", createdAt: 2, content: "Skip it" };
+  const base = commentsFingerprint([a, b]);
+  assert.equal(commentsFingerprint([b, a]), base);
+  assert.notEqual(commentsFingerprint([a, { ...b, content: "Edited" }]), base);
+  assert.notEqual(commentsFingerprint([a]), base);
+  assert.notEqual(commentsFingerprint([a, b, { commentId: "c", createdAt: 0, content: "New" }]), base);
+});

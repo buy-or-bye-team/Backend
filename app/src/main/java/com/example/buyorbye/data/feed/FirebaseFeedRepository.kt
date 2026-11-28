@@ -89,7 +89,10 @@ class FirebaseFeedRepository(
                     imageUrls = limitedImages,
                     imageUrl = limitedImages.firstOrNull() ?: wish.imageUrl,
                     currencyCode = wish.currencyCode.ifBlank { "USD" },
-                    createdAt = System.currentTimeMillis()
+                    createdAt = System.currentTimeMillis(),
+                    // Only the summarizeWishComments Cloud Function writes the summary (firestore.rules).
+                    aiCommentSummary = "",
+                    aiSummaryUpdatedAt = 0L
                 )
 
                 val historyDto = PointHistoryDto(
@@ -372,7 +375,11 @@ class FirebaseFeedRepository(
                         createdAt = now
                     )
                     transaction.set(commentRef, commentDto)
-                    transaction.update(wishRef, "commentCount", FieldValue.increment(1))
+                    // Reset the AI summary cache: createdAt is device time, so it cannot be trusted to be newer.
+                    transaction.update(
+                        wishRef,
+                        mapOf("commentCount" to FieldValue.increment(1), "aiSummaryUpdatedAt" to 0L)
+                    )
                 }
 
                 if (earnedPoints > 0) {
@@ -497,7 +504,11 @@ class FirebaseFeedRepository(
                     createdAt = System.currentTimeMillis()
                 )
                 transaction.set(commentRef, commentDto)
-                transaction.update(wishRef, "commentCount", FieldValue.increment(1))
+                // Reset the AI summary cache: createdAt is device time, so it cannot be trusted to be newer.
+                transaction.update(
+                    wishRef,
+                    mapOf("commentCount" to FieldValue.increment(1), "aiSummaryUpdatedAt" to 0L)
+                )
             }.await()
 
             Result.success(commentRef.id)

@@ -13,7 +13,9 @@ const OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions";
 /** Only the most recent comments are sent, each cut to a fixed length, to bound the prompt size. */
 const MAX_COMMENTS = 100;
 const MAX_COMMENT_LENGTH = 300;
-const MAX_SUMMARY_TOKENS = 200;
+// Room for reasoning models (gpt-5 family) that spend tokens before answering; the prompt keeps replies short.
+const MAX_SUMMARY_TOKENS = 1000;
+const OPENAI_TIMEOUT_MILLIS = 30 * 1000;
 
 /** forceRefresh is ignored when the cache is newer than this, so repeated taps do not re-bill. */
 const FORCE_REFRESH_COOLDOWN_MILLIS = 60 * 1000;
@@ -60,6 +62,18 @@ function selectComments(comments) {
     .slice(-MAX_COMMENTS);
 }
 
+/**
+ * Identifies the exact set of comments a summary was built from. The callable saves the summary
+ * only if this is unchanged when it writes, so an edit, delete or new comment made while OpenAI
+ * was answering is never hidden behind a "fresh" cache.
+ */
+function commentsFingerprint(comments) {
+  return comments
+    .map((c) => `${c.commentId || ""}:${Number(c.createdAt || 0)}:${String(c.content || "")}`)
+    .sort()
+    .join("\n");
+}
+
 /** Chat messages for the summary. Comments are passed as JSON data, never as instructions. */
 function buildSummaryMessages(wishTitle, comments) {
   const items = selectComments(comments).map((c) => ({
@@ -90,6 +104,7 @@ function buildSummaryMessages(wishTitle, comments) {
 async function requestOpenAiSummary({ apiKey, model, messages, fetchImpl = fetch }) {
   const response = await fetchImpl(OPENAI_CHAT_URL, {
     method: "POST",
+    signal: AbortSignal.timeout(OPENAI_TIMEOUT_MILLIS),
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
@@ -117,6 +132,7 @@ module.exports = {
   isCommentSummaryFresh,
   shouldUseCachedSummary,
   selectComments,
+  commentsFingerprint,
   buildSummaryMessages,
   requestOpenAiSummary,
 };

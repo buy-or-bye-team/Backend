@@ -16,6 +16,7 @@ const {
   canViewWish,
   shouldUseCachedSummary,
   selectComments,
+  commentsFingerprint,
   buildSummaryMessages,
   requestOpenAiSummary,
 } = require("./commentSummary");
@@ -93,8 +94,10 @@ exports.summarizeWishComments = onCall(
       throw new HttpsError("permission-denied", "This wish is only visible to followers.");
     }
 
-    const commentsSnap = await wishRef.collection("comments").orderBy("createdAt", "asc").get();
-    const comments = selectComments(commentsSnap.docs.map((d) => d.data()));
+    const commentsQuery = wishRef.collection("comments").orderBy("createdAt", "asc");
+    const commentsSnap = await commentsQuery.get();
+    const allComments = commentsSnap.docs.map((d) => ({ ...d.data(), commentId: d.id }));
+    const comments = selectComments(allComments);
     const latestCommentAt = comments.reduce((max, c) => Math.max(max, Number(c.createdAt || 0)), 0);
     const now = Date.now();
 
@@ -116,7 +119,15 @@ exports.summarizeWishComments = onCall(
       }
     }
 
-    await wishRef.update({ aiCommentSummary: summary, aiSummaryUpdatedAt: now });
+    // Save only if the comments are still exactly the ones summarized; otherwise the next call regenerates.
+    const fingerprint = commentsFingerprint(allComments);
+    await db.runTransaction(async (tx) => {
+      const [freshWish, freshComments] = await Promise.all([tx.get(wishRef), tx.get(commentsQuery)]);
+      if (!freshWish.exists) return;
+      const current = freshComments.docs.map((d) => ({ ...d.data(), commentId: d.id }));
+      if (commentsFingerprint(current) !== fingerprint) return;
+      tx.update(wishRef, { aiCommentSummary: summary, aiSummaryUpdatedAt: Date.now() });
+    });
     return { summary };
   }
 );

@@ -123,8 +123,21 @@ async function requestOpenAiSummary({ apiKey, model, messages, fetchImpl = fetch
   return text;
 }
 
+/**
+ * True only for a single Firestore document ID: a non-empty string without "/", not "." or "..",
+ * not a reserved "__...__" ID, and at most 1500 bytes. A path such as "a/comments/b" would
+ * otherwise make doc() point at a nested document.
+ */
+function isValidDocumentId(id) {
+  if (typeof id !== "string" || id.length === 0) return false;
+  if (id.includes("/") || id === "." || id === "..") return false;
+  if (/^__.*__$/.test(id)) return false;
+  return Buffer.byteLength(id, "utf8") <= 1500;
+}
+
 module.exports = {
   EMPTY_SUMMARY,
+  isValidDocumentId,
   MAX_COMMENTS,
   MAX_COMMENT_LENGTH,
   FORCE_REFRESH_COOLDOWN_MILLIS,

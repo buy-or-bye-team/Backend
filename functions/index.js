@@ -13,6 +13,7 @@ const {
 } = require("./endingAlerts");
 const {
   EMPTY_SUMMARY,
+  isValidDocumentId,
   canViewWish,
   shouldUseCachedSummary,
   selectComments,
@@ -78,8 +79,11 @@ exports.summarizeWishComments = onCall(
     const viewerId = request.auth?.uid;
     if (!viewerId) throw new HttpsError("unauthenticated", "Please sign in to continue.");
 
-    const wishId = String(request.data?.wishId || "").trim();
+    const rawWishId = request.data?.wishId;
+    const wishId = typeof rawWishId === "string" ? rawWishId.trim() : "";
     if (!wishId) throw new HttpsError("invalid-argument", "Wish ID is required.");
+    // Checked before any Firestore or OpenAI call so a path cannot reach another document.
+    if (!isValidDocumentId(wishId)) throw new HttpsError("invalid-argument", "Wish ID is invalid.");
     const forceRefresh = request.data?.forceRefresh === true;
 
     const wishRef = db.collection("wishes").doc(wishId);

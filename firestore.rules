@@ -20,6 +20,22 @@ service cloud.firestore {
       return nickname.trim().lower();
     }
 
+    function wishData(wishId) {
+      return get(/databases/$(database)/documents/wishes/$(wishId)).data;
+    }
+
+    // Purchase result not posted yet (legacy wishes without a status count as VOTING).
+    function isResultPending(wish) {
+      return wish.get('status', 'VOTING') == 'VOTING';
+    }
+
+    // Uses the server clock, so changing the device time cannot bypass the deadline.
+    // deadlineMillis == 0 means the wish has no end time.
+    function isBeforeDeadline(wish) {
+      return wish.get('deadlineMillis', 0) == 0
+        || request.time.toMillis() < wish.get('deadlineMillis', 0);
+    }
+
     function nicknamePath(key) {
       return /databases/$(database)/documents/nicknames/$(key);
     }
@@ -110,19 +126,29 @@ service cloud.firestore {
       match /votes/{voterId} {
         allow read: if signedIn();
         // Authors cannot vote on their own wishes (mirrors FeedLogic.isOwnWish).
+        // No new votes or vote changes after the deadline or once the result is posted.
         allow create, update: if isUser(voterId)
           && request.resource.data.userId == voterId
-          && get(/databases/$(database)/documents/wishes/$(wishId)).data.authorId != request.auth.uid;
+          && wishData(wishId).authorId != request.auth.uid
+          && isResultPending(wishData(wishId))
+          && isBeforeDeadline(wishData(wishId));
         allow delete: if false;
       }
 
       match /comments/{commentId} {
         allow read: if signedIn();
-        allow create: if signedIn() && request.resource.data.authorId == request.auth.uid;
+        // New comments are allowed after the deadline but not once the result is posted.
+        allow create: if signedIn()
+          && request.resource.data.authorId == request.auth.uid
+          && isResultPending(wishData(wishId));
         allow update: if signedIn()
           && resource.data.authorId == request.auth.uid
           && changedOnly(['content']);
-        allow delete: if signedIn() && resource.data.authorId == request.auth.uid;
+        // Comments cannot be deleted after the deadline or once the result is posted.
+        allow delete: if signedIn()
+          && resource.data.authorId == request.auth.uid
+          && isResultPending(wishData(wishId))
+          && isBeforeDeadline(wishData(wishId));
       }
     }
 

@@ -1,7 +1,7 @@
 {
   "name": "buyorbye-functions",
   "private": true,
-  "description": "Scheduled Cloud Functions for Buy or Bye (ENDING alerts).",
+  "description": "Cloud Functions for Buy or Bye (ENDING alerts, AI comment summary).",
   "main": "index.js",
   "engines": {
     "node": "22"

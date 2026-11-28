@@ -111,15 +111,25 @@ service cloud.firestore {
 
     // ---------- wishes ----------
     match /wishes/{wishId} {
+      // Only the summarizeWishComments Cloud Function (Admin SDK) writes the AI summary.
+      // Clients may only invalidate it by resetting aiSummaryUpdatedAt to 0.
+      function keepsAiSummary() {
+        return request.resource.data.get('aiCommentSummary', '') == resource.data.get('aiCommentSummary', '')
+          && (request.resource.data.get('aiSummaryUpdatedAt', 0) == resource.data.get('aiSummaryUpdatedAt', 0)
+            || request.resource.data.get('aiSummaryUpdatedAt', 0) == 0);
+      }
+
       allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.authorId == request.auth.uid;
+      allow create: if signedIn()
+        && request.resource.data.authorId == request.auth.uid
+        && request.resource.data.get('aiCommentSummary', '') == ''
+        && request.resource.data.get('aiSummaryUpdatedAt', 0) == 0;
       // Author may edit everything except authorship; others may only update
-      // counters, likes, and the cached AI summary (written by votes/comments/summary).
-      allow update: if signedIn() && (
+      // counters, likes, and the summary invalidation (written by votes/comments).
+      allow update: if signedIn() && keepsAiSummary() && (
         (resource.data.authorId == request.auth.uid
           && request.resource.data.authorId == resource.data.authorId)
-        || changedOnly(['buyCount', 'byeCount', 'commentCount', 'likedUserIds',
-                        'aiCommentSummary', 'aiSummaryUpdatedAt'])
+        || changedOnly(['buyCount', 'byeCount', 'commentCount', 'likedUserIds', 'aiSummaryUpdatedAt'])
       );
       allow delete: if signedIn() && resource.data.authorId == request.auth.uid;
 

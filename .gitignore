@@ -26,3 +26,8 @@ firestore-debug.log
 # Cloud Functions
 functions/node_modules/
 firebase-debug*.log
+
+# Cloud Functions local secrets (emulator); real keys live in Secret Manager
+functions/.secret.local
+functions/.env.local
+functions/*.local

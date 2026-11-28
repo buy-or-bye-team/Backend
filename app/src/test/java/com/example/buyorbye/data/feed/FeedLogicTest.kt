@@ -1,7 +1,5 @@
 package com.example.buyorbye.data.feed
 
-import com.example.buyorbye.data.model.CommentDto
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -126,43 +124,6 @@ class FeedLogicTest {
             "@mina posted the result for AirPods Pro (2nd gen)",
             buildResultAlertMessage("mina", "AirPods Pro (2nd gen)")
         )
-    }
-
-    // --- AI comment summary stub ---
-
-    @Test
-    fun `summary cache is fresh only when newer than the latest comment`() {
-        assertTrue(isCommentSummaryFresh("Summary", summaryUpdatedAt = 200L, latestCommentAt = 100L))
-        assertFalse(isCommentSummaryFresh("Summary", summaryUpdatedAt = 100L, latestCommentAt = 200L))
-        assertFalse(isCommentSummaryFresh("", summaryUpdatedAt = 200L, latestCommentAt = 100L))
-        assertFalse(isCommentSummaryFresh("Summary", summaryUpdatedAt = 0L, latestCommentAt = 0L))
-    }
-
-    @Test
-    fun `stub summary with no comments returns the empty message`() {
-        assertEquals(StubCommentSummarizer.EMPTY_SUMMARY, StubCommentSummarizer.buildStubSummary(emptyList()))
-    }
-
-    @Test
-    fun `stub summary counts votes and quotes the latest comment`() {
-        val comments = listOf(
-            CommentDto(content = "You will use them daily.", voteChoice = "BUY", createdAt = 1L),
-            CommentDto(content = "Do you already have a pair?", voteChoice = "BYE", createdAt = 3L),
-            CommentDto(content = "Go for it", voteChoice = "BUY", createdAt = 2L)
-        )
-
-        val summary = runBlocking { StubCommentSummarizer.summarize("AirPods", comments) }
-
-        assertEquals("3 comments (Buy 2 · Bye 1). Latest: \"Do you already have a pair?\"", summary)
-    }
-
-    @Test
-    fun `stub summary truncates long comments`() {
-        val longText = "a".repeat(120)
-        val summary = StubCommentSummarizer.buildStubSummary(listOf(CommentDto(content = longText, createdAt = 1L)))
-
-        assertTrue(summary.startsWith("1 comment (Buy 0 · Bye 0). Latest: \""))
-        assertTrue(summary.endsWith("...\""))
     }
 
     // --- My votes ---

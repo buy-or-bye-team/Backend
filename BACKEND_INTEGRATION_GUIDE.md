@@ -134,7 +134,7 @@ Firestore 보안 규칙상 **로그인하지 않으면 피드/댓글/유저 정�
 | `deadlineMillis` | `Long` | `0` = 마감 없음(`endsAt = null`) |
 | `status` | `String` | `"VOTING"` / `"BOUGHT"` / `"NOT_BOUGHT"` ↔ `Wish.purchaseStatus` |
 | `satisfactionRating`, `purchaseReview` | `Float`, `String` | 구매 확정 시 입력 |
-| **`aiCommentSummary`** | `String` | **신규.** 댓글 요약 캐시 (현재 Stub) |
+| **`aiCommentSummary`** | `String` | **신규.** AI 댓글 요약 캐시. Cloud Function만 씁니다 |
 | **`aiSummaryUpdatedAt`** | `Long` | **신규.** 요약 생성 시각. `0` = 없음/무효화됨 |
 | **`endingAlertSent`** | `Boolean` | **신규.** ENDING 알림을 보냈는지. Cloud Function만 씁니다 |
 
@@ -443,10 +443,12 @@ fun onCommentUndoDelete() = viewModelScope.launch {
 - 같은 스냅샷으로 `restoreComment`를 두 번 호출해도 댓글·카운트가 중복되지 않습니다.
 - 댓글 목록은 `observeComments(wishId, currentUserId = uid)`로 구독하면 `isOwnedByCurrentUser`가 채워집니다.
 - **AI 요약**: 상세 화면 진입 시 `summarizeWishComments(wishId)` 호출 → 결과 문자열을 표시하세요.
-  - 요약이 최신이면 캐시를 바로 반환하므로 매번 호출해도 됩니다.
+  - Cloud Function `summarizeWishComments`가 OpenAI로 요약을 만들고 위시에 캐시합니다. 앱에는 API 키가 없습니다.
+  - 요약이 최신이면 캐시를 바로 반환하므로 매번 호출해도 됩니다. 새로 만들 때는 몇 초 걸릴 수 있으니 로딩 표시를 넣어주세요.
   - 댓글 작성·수정·삭제·복구 후 다음 호출에서 자동으로 다시 생성됩니다.
-  - "다시 요약" 버튼이 있다면 `forceRefresh = true`.
-  - 현재는 Stub 결과 예시: `3 comments (Buy 2 · Bye 1). Latest: "Do you already have a pair?"` / 댓글 없음: `No comments to summarize yet.`
+  - "다시 요약" 버튼이 있다면 `forceRefresh = true`. 과금 보호를 위해 마지막 요약 후 1분 안에는 캐시를 그대로 돌려줍니다.
+  - 결과 예시: 영어 2~3문장 (예: `Most people lean Buy because you would use them daily, while a few ask whether you already own a similar pair.`) / 댓글 없음: `No comments to summarize yet.`
+  - 실패 시 `Result.failure`의 메시지: `Could not summarize the comments. Please try again.` · `This wish is only visible to followers.` · `Wish not found.` · `Please sign in to continue.`
 
 ### 5-6. 구매 확정 · 알림
 
@@ -498,7 +500,8 @@ UI에 그대로 노출해도 되는 영문 메시지입니다. (현재 타입화
 | 인증 | `Sign in failed.` · `Google sign in failed.` · `User profile not found.` · `You are not signed in.` · `Could not load the user after sign up.` · `Could not assign a unique nickname. Please try again.` |
 | 위시 | `Wish not found.` · `Not enough points. (Balance: {n}P, required: {m}P)` · `You can only delete your own wishes.` |
 | 투표 | `Vote choice must be BUY or BYE.` · `Voting has ended for this wish.` · `Voting is closed because the result has been posted.` · `You cannot vote on your own wish.` |
-| 공개 범위 | `This wish is only visible to followers.` (투표 · 댓글 작성) |
+| 공개 범위 | `This wish is only visible to followers.` (투표 · 댓글 작성 · AI 요약) |
+| AI 요약 | `Could not summarize the comments. Please try again.` · `Please sign in to continue.` |
 | 댓글 | `Please enter a comment.` · `Please enter the updated comment.` · `Comment not found.` · `You can only edit your own comments.` · `You can only delete your own comments.` · `You can only restore your own comments.` · `Comments are closed because the result has been posted.` · `Comments can no longer be edited after the result is posted.` · `Comments can no longer be deleted after the result is posted.` · `Comments can no longer be restored after the result is posted.` |
 | 구매 확정 | `Final status must be BOUGHT or NOT_BOUGHT.` · `Only the author can post the purchase result.` |
 | 소셜 | `You cannot follow yourself.` · `Current user profile not found.` · `Target user profile not found.` · `Please enter a reason for the report.` |
@@ -516,7 +519,7 @@ users/{uid}                        UserDto                                 # 로
   ├─ userVotes/{wishId}            VoteDto                                 # 본인만
   ├─ hiddenWishes/{wishId}         { wishId, hiddenAt }                    # 본인만
   └─ alerts/{alertId}              AlertDto                                # 수신자만 read, isRead만 수정
-wishes/{wishId}                    WishDto                                 # 작성자 전체 수정, 타인은 카운터/좋아요/AI요약만
+wishes/{wishId}                    WishDto                                 # 작성자 전체 수정, 타인은 카운터/좋아요만. AI 요약은 Cloud Function만 (클라이언트는 aiSummaryUpdatedAt = 0 무효화만)
   ├─ votes/{voterUid}              VoteDto                                 # 본인 투표만 작성, 위시 작성자 불가, 마감(서버 시각)·결과 확정 후 불가
   └─ comments/{commentId}          CommentDto                              # 본인 댓글만 작성/수정(content)/삭제 (모두 결과 확정 후 불가)
 reports/{reportId}                 { reporterId, targetType, targetId, wishId, reason, status: "PENDING", createdAt }  # 생성만
@@ -529,7 +532,13 @@ profile_images/{uid}/{file}        # (예약)
 배포된 인덱스: `comments`(컬렉션 그룹) `authorId` 단일 필드 + `authorId ASC, createdAt DESC`, `wishes` `authorId ASC, createdAt DESC`.
 `getLikedWishes`(`likedUserIds` array-contains)와 `sendEndingAlerts`(`deadlineMillis` 범위)는 자동 단일 필드 인덱스로 동작하므로 인덱스 추가가 없습니다.
 
-Cloud Functions (`functions/`): `sendEndingAlerts` — 10분마다 실행, 마감 1시간 이내 위시 작성자에게 ENDING 알림 생성 후 `endingAlertSent = true`.
+Cloud Functions (`functions/`):
+- `sendEndingAlerts` — 10분마다 실행, 마감 1시간 이내 위시 작성자에게 ENDING 알림 생성 후 `endingAlertSent = true`.
+- `summarizeWishComments` (callable) — OpenAI로 댓글 요약 생성 후 `aiCommentSummary` · `aiSummaryUpdatedAt` 저장. 배포 전 키 등록이 필요합니다:
+  ```bash
+  firebase functions:secrets:set OPENAI_API_KEY   # 프롬프트에 키 입력. 코드·파일에 키를 넣지 마세요
+  ```
+  모델 기본값은 `gpt-4o-mini`이며, `functions/.env`에 `OPENAI_MODEL=...`을 넣으면 코드 수정 없이 바꿀 수 있습니다.
 
 ---
 
@@ -543,7 +552,7 @@ Cloud Functions (`functions/`): `sendEndingAlerts` — 10분마다 실행, 마�
 | 마감 판정 | Repository는 단말 시각, Firestore 규칙은 서버 시각 | 단말 시계를 조작해도 마감 후 투표는 규칙에서 거부됨 (오류 메시지는 `PERMISSION_DENIED`) |
 | 공개 범위 서버 강제 | 규칙은 위시 읽기를 로그인 사용자 전체에 허용 | Followers 글은 앱 화면에서만 걸러짐 (정책 문서 6장, 현 상태 유지) |
 | Liked 정렬 | 좋아요 시각을 저장하지 않음 | Liked 목록은 좋아요 순서가 아니라 위시 작성 최신순 |
-| AI 요약 | `StubCommentSummarizer` (로컬 문자열 조합) | 외부 AI API 연동 시 `CommentSummarizer` 구현만 교체 |
+| AI 요약 | 상세 진입 시 필요할 때만 OpenAI 호출 (캐시 · forceRefresh 1분 제한) | 댓글이 자주 바뀌는 위시는 진입할 때마다 호출될 수 있음. 사용자별 호출 제한은 없음 |
 | 업로드 실패 이미지 정리 | 없음 | 위시 작성 실패 시 Storage에 고아 파일 |
 | RESULT 알림 | 투표자 목록을 트랜잭션 직전에 조회 | 결과 등록 직전 수 ms 내 투표자는 누락 가능 (마감 후 등록 시 무관) |
 | RESULT 알림 수 | 결과 등록 트랜잭션 한 번에 모든 알림을 씀 | Firestore 트랜잭션 쓰기 한도(500) 때문에 투표자가 약 500명에 가까우면 결과 등록이 실패 |

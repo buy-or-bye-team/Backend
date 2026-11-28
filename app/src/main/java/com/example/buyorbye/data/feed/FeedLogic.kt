@@ -1,6 +1,5 @@
 package com.example.buyorbye.data.feed
 
-import com.example.buyorbye.data.model.CommentDto
 
 /*
  * Pure (Firebase-free) feed rules shared by the repositories and covered by JVM unit tests.
@@ -164,43 +163,12 @@ fun buildVoteAlertMessage(actorNickname: String, choice: VoteChoice): String =
 fun buildResultAlertMessage(authorNickname: String, wishTitle: String): String =
     "@${authorNickname.removePrefix("@")} posted the result for $wishTitle"
 
-/** A cached summary is fresh when it exists and no comment is newer than it. */
-fun isCommentSummaryFresh(
-    summary: String,
-    summaryUpdatedAt: Long,
-    latestCommentAt: Long
-): Boolean = summary.isNotBlank() && summaryUpdatedAt > 0L && summaryUpdatedAt >= latestCommentAt
-
 /**
- * Turns comments into a summary. The default is a local stub; replace it with an
- * external AI API client later without changing FirebaseFeedRepository.
+ * Returns the AI summary of a wish's comments. The server (Cloud Function summarizeWishComments)
+ * calls OpenAI and caches the result on the wish; the app only asks for it.
  */
-fun interface CommentSummarizer {
-    suspend fun summarize(wishTitle: String, comments: List<CommentDto>): String
-}
-
-object StubCommentSummarizer : CommentSummarizer {
-    const val EMPTY_SUMMARY = "No comments to summarize yet."
-    private const val MAX_QUOTE_LENGTH = 80
-
-    override suspend fun summarize(wishTitle: String, comments: List<CommentDto>): String =
-        buildStubSummary(comments)
-
-    fun buildStubSummary(comments: List<CommentDto>): String {
-        val visible = comments.filter { it.content.isNotBlank() }
-        if (visible.isEmpty()) return EMPTY_SUMMARY
-
-        val buyCount = visible.count { it.voteChoice.equals("BUY", ignoreCase = true) }
-        val byeCount = visible.count { it.voteChoice.equals("BYE", ignoreCase = true) }
-        val latest = visible.maxBy { it.createdAt }.content.trim()
-        val quote = if (latest.length > MAX_QUOTE_LENGTH) {
-            latest.take(MAX_QUOTE_LENGTH).trimEnd() + "..."
-        } else {
-            latest
-        }
-        val noun = if (visible.size == 1) "comment" else "comments"
-        return "${visible.size} $noun (Buy $buyCount · Bye $byeCount). Latest: \"$quote\""
-    }
+fun interface CommentSummaryService {
+    suspend fun summarize(wishId: String, forceRefresh: Boolean): String
 }
 
 /** A user's vote on one wish, as stored in users/{uid}/userVotes/{wishId}. */

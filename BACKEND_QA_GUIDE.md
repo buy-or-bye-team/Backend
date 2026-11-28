@@ -10,17 +10,18 @@
 ```bash
 export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git Bash 기준, 필요 시
 ./gradlew testDebugUnitTest assembleDebug
-(cd functions && npm ci && npm test)   # Cloud Functions(ENDING 알림) 단위 테스트
+(cd functions && npm ci && npm test)   # Cloud Functions(ENDING 알림 · AI 요약) 단위 테스트
 ```
 
 | 테스트 클래스 | 개수 | 검증 범위 |
 |---|---|---|
 | `NicknamePolicyTest` | 9 | 닉네임 검증, key 정규화, Google 기본 닉네임 후보 |
-| `FeedLogicTest` | 24 | 투표 전환 카운트, 최초 1회 포인트, 본인 글 투표 차단, 마감 판정, 알림 문구, AI 요약 캐시/Stub, 내 투표 목록 정렬·삭제 위시 제외 |
+| `FeedLogicTest` | 20 | 투표 전환 카운트, 최초 1회 포인트, 본인 글 투표 차단, 마감 판정, 알림 문구, 내 투표 목록 정렬·삭제 위시 제외 |
 | `FeedPolicyTest` | 10 | 열람 권한(팔로우 방향), Following/All 탭, 마감·결과 확정 글 홈 제외, RESULT 알림 대상 |
 | `FeedSortingTest` | 8 | 6종 정렬, 동점 id 정렬, 빈 목록 |
 | `FirestoreMappersTest` | 19 | 다중 이미지(≤5), USD 기본값, 센트 단위, AI 요약 필드, 후기 매핑, 공개 범위 저장 값, 결과 상태, 좋아요·접근 플래그 |
 | `functions/endingAlerts.test.js` | 5 | ENDING 알림 대상(1시간 이내·진행 중·미발송), 문구, AlertDto 필드 |
+| `functions/commentSummary.test.js` | 8 | AI 요약 열람 권한, 캐시 신선도, forceRefresh 1분 제한, 댓글 선택(최근 100개·빈 댓글 제외), 댓글 지문(수정·삭제·추가 감지), 프롬프트(JSON 데이터·길이 제한), OpenAI 요청·실패 처리 |
 
 아래 수동 시나리오는 **Firebase 콘솔(Firestore / Storage / Authentication)** 에서 DB 상태를 직접 확인하며 진행합니다.
 
@@ -168,13 +169,19 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 | CMT-16 | 마감 후 댓글 수정 허용 | W7 마감, 결과 미등록, B의 댓글 | `updateComment(W7, id, B, "Edited")` | 성공 | `content` 변경 | |
 | CMT-16b | **결과 확정 후 댓글 수정 차단** | W5 결과 확정, B의 댓글 | `updateComment(W5, id, B, "Edited")` | `Comments can no longer be edited after the result is posted.` | 그대로 | |
 | CMT-17 | 규칙: 결과 확정 후 직접 쓰기 | W5 결과 확정 | 클라이언트 SDK로 `wishes/W5/comments/x` 생성 / W5 댓글 `update`·`delete` | 모두 `PERMISSION_DENIED` (마감됐지만 결과 미등록인 W7 댓글 `update`·`delete`는 허용) | 변화 없음 | |
-| AI-01 | 댓글 없는 요약 | 새 위시 | `summarizeWishComments(id)` | `No comments to summarize yet.` | `aiCommentSummary` 저장 · `aiSummaryUpdatedAt` = 현재 시각 | |
-| AI-02 | 요약 생성 | 댓글 3개 (BUY 2, BYE 1) | `summarizeWishComments(id)` | `3 comments (Buy 2 · Bye 1). Latest: "..."` (최신 댓글 80자 초과 시 `...`) | 요약·시각 갱신 | |
+| AI-00 | 사전 준비 | `OPENAI_API_KEY` 시크릿 등록 · `summarizeWishComments` 배포 | – | – | – | |
+| AI-01 | 댓글 없는 요약 | 새 위시 | `summarizeWishComments(id)` | `No comments to summarize yet.` (OpenAI 호출 없음) | `aiCommentSummary` 저장 · `aiSummaryUpdatedAt` = 현재 시각 | |
+| AI-02 | 요약 생성 | 댓글 3개 (BUY 2, BYE 1) | `summarizeWishComments(id)` | 영어 2~3문장, Buy 쪽이 우세하다는 내용과 양쪽 이유 | 요약·시각 갱신 · 함수 로그에 오류 없음 | |
 | AI-03 | 캐시 반환 | AI-02 직후 | 다시 호출 | 같은 문자열 | **`aiSummaryUpdatedAt` 변화 없음** (Firestore 쓰기 없음) | |
-| AI-04 | 새 댓글 후 재생성 | AI-03 | 댓글 추가 → 호출 | `4 comments ...` | `aiSummaryUpdatedAt` 갱신 | |
+| AI-04 | 새 댓글 후 재생성 | AI-03 | 댓글 추가 → 호출 | 새 댓글 내용이 반영된 요약 | `aiSummaryUpdatedAt` 갱신 | |
 | AI-05 | 수정/삭제/복구 후 무효화 | AI-04 | 댓글 수정 → 호출 | 재생성된 요약 | 수정 시 `aiSummaryUpdatedAt = 0` → 호출 후 새 시각 | |
-| AI-06 | 강제 새로고침 | 캐시 최신 | `summarizeWishComments(id, forceRefresh = true)` | 재생성 | `aiSummaryUpdatedAt` 갱신 | |
-| AI-07 | 타인 위시 요약 (규칙) | C 로그인, A의 위시 | `summarizeWishComments(id)` | 성공 | `aiCommentSummary`, `aiSummaryUpdatedAt`만 변경 허용 | |
+| AI-05b | 작성 시 무효화 | 캐시 최신 | 단말 시계를 1시간 뒤로 돌리고 댓글 작성 → 호출 | 새 댓글이 반영된 요약 | 작성 시 `aiSummaryUpdatedAt = 0` | |
+| AI-06 | 강제 새로고침 | 캐시가 1분 이상 지남 | `summarizeWishComments(id, forceRefresh = true)` | 재생성 | `aiSummaryUpdatedAt` 갱신 | |
+| AI-06b | 강제 새로고침 1분 제한 | AI-06 직후 | `forceRefresh = true`로 다시 호출 | 같은 문자열 | `aiSummaryUpdatedAt` 변화 없음 | |
+| AI-07 | 타인 위시 요약 | C 로그인, A의 Everyone 위시 | `summarizeWishComments(id)` | 성공 | 함수가 요약 저장 | |
+| AI-08 | Followers 글 요약 차단 | C가 A를 팔로우하지 않음, A의 Followers 위시 | `summarizeWishComments(id)` | `This wish is only visible to followers.` | 변화 없음 | |
+| AI-09 | 규칙: 요약 직접 쓰기 차단 | 아무 계정 | 클라이언트 SDK로 `wishes/{id}`의 `aiCommentSummary` 수정 (작성자 포함) | `PERMISSION_DENIED` (`aiSummaryUpdatedAt = 0` 단독 수정은 허용) | 변화 없음 | |
+| AI-10 | 키 오류 | 시크릿에 잘못된 키 등록 | `summarizeWishComments(id)` (캐시 없음) | `Could not summarize the comments. Please try again.` | 캐시 변화 없음 · 함수 로그에 401 | |
 
 ## 5. 구매 확정 / 알림
 
@@ -233,7 +240,7 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 - [ ] AUTH-01, AUTH-03, AUTH-09
 - [ ] FEED-01 ~ FEED-06, FEED-08, FEED-09, FEED-09c, FEED-09d, FEED-09e
 - [ ] WISH-01, WISH-02, VOTE-01, VOTE-03, VOTE-07, VOTE-09b, VOTE-12, VOTE-15
-- [ ] ACC-01, LIKE-01, CMT-12, CMT-13, CMT-16b, RES-08b, RPT-01b, END-01
+- [ ] ACC-01, LIKE-01, CMT-12, CMT-13, CMT-16b, RES-08b, RPT-01b, END-01, AI-02, AI-09
 - [ ] DTL-01, DTL-03, DTL-05, MYV-01, MYV-03
 - [ ] CMT-05, CMT-06, AI-02, AI-03
 - [ ] RES-01, RES-02, RES-05, ALT-02

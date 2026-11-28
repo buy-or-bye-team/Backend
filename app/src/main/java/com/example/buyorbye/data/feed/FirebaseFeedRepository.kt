@@ -37,7 +37,7 @@ import java.util.UUID
 class FirebaseFeedRepository(
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance(),
     private val storage: FirebaseStorage = FirebaseStorage.getInstance(),
-    private val commentSummarizer: CommentSummarizer = StubCommentSummarizer
+    private val commentSummaryService: CommentSummaryService = CloudFunctionsCommentSummaryService()
 ) {
     private val usersCollection = db.collection("users")
     private val wishesCollection = db.collection("wishes")
@@ -89,7 +89,10 @@ class FirebaseFeedRepository(
                     imageUrls = limitedImages,
                     imageUrl = limitedImages.firstOrNull() ?: wish.imageUrl,
                     currencyCode = wish.currencyCode.ifBlank { "USD" },
-                    createdAt = System.currentTimeMillis()
+                    createdAt = System.currentTimeMillis(),
+                    // Only the summarizeWishComments Cloud Function writes the summary (firestore.rules).
+                    aiCommentSummary = "",
+                    aiSummaryUpdatedAt = 0L
                 )
 
                 val historyDto = PointHistoryDto(
@@ -372,7 +375,11 @@ class FirebaseFeedRepository(
                         createdAt = now
                     )
                     transaction.set(commentRef, commentDto)
-                    transaction.update(wishRef, "commentCount", FieldValue.increment(1))
+                    // Reset the AI summary cache: createdAt is device time, so it cannot be trusted to be newer.
+                    transaction.update(
+                        wishRef,
+                        mapOf("commentCount" to FieldValue.increment(1), "aiSummaryUpdatedAt" to 0L)
+                    )
                 }
 
                 if (earnedPoints > 0) {
@@ -497,7 +504,11 @@ class FirebaseFeedRepository(
                     createdAt = System.currentTimeMillis()
                 )
                 transaction.set(commentRef, commentDto)
-                transaction.update(wishRef, "commentCount", FieldValue.increment(1))
+                // Reset the AI summary cache: createdAt is device time, so it cannot be trusted to be newer.
+                transaction.update(
+                    wishRef,
+                    mapOf("commentCount" to FieldValue.increment(1), "aiSummaryUpdatedAt" to 0L)
+                )
             }.await()
 
             Result.success(commentRef.id)
@@ -759,42 +770,16 @@ class FirebaseFeedRepository(
     }
 
     /**
-     * 14. AI 댓글 요약 (Stub).
-     * 캐시(aiCommentSummary)가 최신 댓글보다 새로우면 그대로 반환하고, 아니면 commentSummarizer로
-     * 다시 생성해 Firestore에 저장한다. 외부 AI API 연동 시 CommentSummarizer 구현만 교체하면 된다.
+     * 14. AI 댓글 요약 (OpenAI, Cloud Function summarizeWishComments).
+     * 서버가 캐시(aiCommentSummary)를 관리한다: 최신 댓글보다 새로우면 그대로 반환하고, 아니면 다시 생성해 저장한다.
+     * forceRefresh는 마지막 요약 후 1분이 지나야 다시 생성한다. 실패 시 서버의 에러 메시지가 그대로 전달된다.
      */
     suspend fun summarizeWishComments(
         wishId: String,
         forceRefresh: Boolean = false
     ): Result<String> {
         return try {
-            val wishRef = wishesCollection.document(wishId)
-            val wish = wishRef.get().await().toObject(WishDto::class.java)
-                ?: throw IllegalStateException("Wish not found.")
-
-            val comments = wishRef.collection("comments")
-                .orderBy("createdAt", Query.Direction.ASCENDING)
-                .get()
-                .await()
-                .documents
-                .mapNotNull { it.toObject(CommentDto::class.java) }
-            val latestCommentAt = comments.maxOfOrNull { it.createdAt } ?: 0L
-
-            if (!forceRefresh &&
-                isCommentSummaryFresh(wish.aiCommentSummary, wish.aiSummaryUpdatedAt, latestCommentAt)
-            ) {
-                return Result.success(wish.aiCommentSummary)
-            }
-
-            val summary = commentSummarizer.summarize(wish.title, comments)
-            wishRef.update(
-                mapOf(
-                    "aiCommentSummary" to summary,
-                    "aiSummaryUpdatedAt" to System.currentTimeMillis()
-                )
-            ).await()
-
-            Result.success(summary)
+            Result.success(commentSummaryService.summarize(wishId, forceRefresh))
         } catch (e: Exception) {
             Result.failure(e)
         }

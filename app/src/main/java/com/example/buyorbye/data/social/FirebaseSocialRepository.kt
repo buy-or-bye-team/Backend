@@ -2,6 +2,7 @@ package com.example.buyorbye.data.social
 
 import com.example.buyorbye.data.feed.PurchaseStatus
 import com.example.buyorbye.data.feed.buildResultAlertMessage
+import com.example.buyorbye.data.feed.shouldReceiveResultAlert
 import com.example.buyorbye.data.model.AlertDto
 import com.example.buyorbye.data.model.AlertType
 import com.example.buyorbye.data.model.PointHistoryDto
@@ -9,6 +10,7 @@ import com.example.buyorbye.data.model.UserDto
 import com.example.buyorbye.data.model.VoteDto
 import com.example.buyorbye.data.model.WishDto
 import com.example.buyorbye.data.model.parsePurchaseStatus
+import com.example.buyorbye.data.model.parseWishVisibility
 import com.example.buyorbye.data.model.toDtoChoice
 import com.example.buyorbye.data.model.toVoteChoiceOrNull
 import com.google.firebase.firestore.FieldValue
@@ -112,7 +114,11 @@ class FirebaseSocialRepository(
     /**
      * 4. 구매 확정(BOUGHT / NOT_BOUGHT) 및 별점/후기 등록
      * - 작성자 본인만 등록 가능
-     * - 최초 등록 시에만 보너스 포인트 적립 + 투표 참여자 전원에게 RESULT 알림 생성 (이후 호출은 후기 수정)
+     * - 마감일이 없거나 마감 전인 위시도 작성자가 원하는 시점에 등록 가능
+     * - 최초 등록 시에만 보너스 포인트 적립 + RESULT 알림 생성 (이후 호출은 후기 수정, 포인트·재알림 없음)
+     * - RESULT 알림은 등록 시점에 위시를 볼 수 있는 투표자에게만 보낸다
+     *   (Everyone 글: 투표자 전원 / Followers 글: 작성자의 현재 팔로워인 투표자)
+     * - 등록 후에는 투표·투표 변경·새 댓글이 막힌다 (FirebaseFeedRepository + Firestore 규칙)
      *
      * @return 이번 호출로 적립된 포인트 (수정 시 0)
      */
@@ -144,6 +150,7 @@ class FirebaseSocialRepository(
 
             val earned = db.runTransaction { transaction ->
                 val wishSnap = transaction.get(wishRef)
+                val authorSnap = transaction.get(userRef)
                 val wish = wishSnap.toObject(WishDto::class.java)
                     ?: throw IllegalStateException("Wish not found.")
 
@@ -178,8 +185,13 @@ class FirebaseSocialRepository(
                 }
 
                 val authorNickname = wish.authorNickname.ifBlank { "Anonymous" }
+                val visibility = parseWishVisibility(wish.visibility)
+                val authorFollowerIds = authorSnap.toObject(UserDto::class.java)
+                    ?.followerIds?.toSet().orEmpty()
                 voters
-                    .filter { (voterId, _) -> voterId != authorId }
+                    .filter { (voterId, _) ->
+                        shouldReceiveResultAlert(visibility, authorId, voterId, authorFollowerIds)
+                    }
                     .forEach { (voterId, choice) ->
                         val alertRef = usersCollection.document(voterId).collection("alerts").document()
                         transaction.set(
@@ -281,7 +293,11 @@ class FirebaseSocialRepository(
         }
     }
 
-    // 9. 게시글/댓글 신고 접수
+    /**
+     * 9. 게시글/댓글 신고 접수
+     * 게시글(WISH) 신고는 신고자 화면에서 그 위시를 자동으로 숨긴다 (hiddenWishes, Undo 가능).
+     * 댓글(COMMENT) 신고는 위시를 숨기지 않는다.
+     */
     suspend fun reportTarget(
         reporterId: String,
         targetType: String,
@@ -293,19 +309,32 @@ class FirebaseSocialRepository(
             val trimmedReason = reason.trim()
             require(trimmedReason.isNotEmpty()) { "Please enter a reason for the report." }
 
+            val normalizedType = targetType.trim().uppercase()
+            val now = System.currentTimeMillis()
             val reportRef = reportsCollection.document()
-            reportRef.set(
+            val batch = db.batch()
+            batch.set(
+                reportRef,
                 mapOf(
                     "reportId" to reportRef.id,
                     "reporterId" to reporterId,
-                    "targetType" to targetType.trim().uppercase(),
+                    "targetType" to normalizedType,
                     "targetId" to targetId,
                     "wishId" to wishId,
                     "reason" to trimmedReason,
                     "status" to "PENDING",
-                    "createdAt" to System.currentTimeMillis()
+                    "createdAt" to now
                 )
-            ).await()
+            )
+
+            val reportedWishId = if (normalizedType == "WISH") wishId.ifBlank { targetId } else ""
+            if (reportedWishId.isNotBlank()) {
+                val hiddenRef = usersCollection.document(reporterId)
+                    .collection("hiddenWishes")
+                    .document(reportedWishId)
+                batch.set(hiddenRef, mapOf("wishId" to reportedWishId, "hiddenAt" to now))
+            }
+            batch.commit().await()
 
             Result.success(reportRef.id)
         } catch (e: Exception) {

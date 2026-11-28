@@ -70,6 +70,76 @@ fun isOwnWish(authorId: String, voterId: String): Boolean =
 fun isVotingClosed(deadlineMillis: Long, nowMillis: Long): Boolean =
     deadlineMillis > 0L && nowMillis >= deadlineMillis
 
+/** The author has posted the purchase result (Bought / NotBought). */
+fun isResultPosted(status: PurchaseStatus): Boolean = status != PurchaseStatus.Voting
+
+/**
+ * A wish is closed once its deadline passes or its result is posted. Closed wishes accept no
+ * votes or vote changes and leave the home feed. Comments follow [isResultPosted] only: they can be
+ * written, edited, deleted and restored after the deadline until the result is posted.
+ */
+fun isWishClosed(status: PurchaseStatus, deadlineMillis: Long, nowMillis: Long): Boolean =
+    isResultPosted(status) || isVotingClosed(deadlineMillis, nowMillis)
+
+/**
+ * Viewing permission, decided by a single direction: does the viewer follow the author?
+ * - Everyone: any signed-in viewer.
+ * - Followers: the author and the users who follow the author.
+ */
+fun canViewWish(
+    visibility: WishVisibility,
+    authorId: String,
+    viewerId: String?,
+    viewerFollowingIds: Set<String>
+): Boolean = when (visibility) {
+    WishVisibility.Everyone -> true
+    WishVisibility.Followers -> !viewerId.isNullOrBlank() &&
+        (authorId == viewerId || authorId in viewerFollowingIds)
+}
+
+/**
+ * Home feed rule for one wish (hidden wishes are filtered separately).
+ * - Only open wishes appear: closed or result-posted wishes stay on profiles and My page lists.
+ * - Following: wishes by users the viewer follows, any visibility, never the viewer's own.
+ * - All: every wish the viewer can see, including their own.
+ */
+fun isShownInHomeFeed(
+    tab: HomeFeedTab,
+    visibility: WishVisibility,
+    authorId: String,
+    status: PurchaseStatus,
+    deadlineMillis: Long,
+    viewerId: String?,
+    viewerFollowingIds: Set<String>,
+    nowMillis: Long
+): Boolean {
+    if (isWishClosed(status, deadlineMillis, nowMillis)) return false
+    return when (tab) {
+        HomeFeedTab.Following -> authorId.isNotBlank() &&
+            authorId != viewerId &&
+            authorId in viewerFollowingIds
+        HomeFeedTab.All -> canViewWish(visibility, authorId, viewerId, viewerFollowingIds)
+    }
+}
+
+/**
+ * RESULT alerts go only to voters who can still open the wish when the result is posted:
+ * every voter of an Everyone wish, and only the author's current followers for a Followers wish.
+ * The author never receives one.
+ */
+fun shouldReceiveResultAlert(
+    visibility: WishVisibility,
+    authorId: String,
+    voterId: String,
+    authorFollowerIds: Set<String>
+): Boolean {
+    if (voterId.isBlank() || voterId == authorId) return false
+    return when (visibility) {
+        WishVisibility.Everyone -> true
+        WishVisibility.Followers -> voterId in authorFollowerIds
+    }
+}
+
 /** Points earned for a vote: only the first vote on a wish is rewarded (switching earns nothing). */
 fun votePointsFor(
     delta: VoteDelta,

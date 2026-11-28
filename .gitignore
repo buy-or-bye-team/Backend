@@ -22,3 +22,7 @@ google-services.json
 .firebase/
 firebase-debug.log
 firestore-debug.log
+
+# Cloud Functions
+functions/node_modules/
+firebase-debug*.log

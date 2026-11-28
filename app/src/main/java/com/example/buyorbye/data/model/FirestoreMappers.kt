@@ -1,6 +1,5 @@
 package com.example.buyorbye.data.model
 
-import com.example.buyorbye.data.feed.FeedScope
 import com.example.buyorbye.data.feed.PurchaseReview
 import com.example.buyorbye.data.feed.PurchaseStatus
 import com.example.buyorbye.data.feed.VoteChoice
@@ -8,13 +7,19 @@ import com.example.buyorbye.data.feed.Wish
 import com.example.buyorbye.data.feed.WishCardVariant
 import com.example.buyorbye.data.feed.WishCategory
 import com.example.buyorbye.data.feed.WishComment
+import com.example.buyorbye.data.feed.WishVisibility
 import com.google.firebase.firestore.DocumentSnapshot
 import java.time.Instant
 import kotlin.math.roundToLong
 
+/**
+ * @param isAccessible pass the result of `canViewWish` for lists that keep rows the viewer can no
+ * longer open (My votes, My comments, Liked, Not interested).
+ */
 fun WishDto.toWish(
     currentUserId: String? = null,
-    localVote: VoteChoice? = null
+    localVote: VoteChoice? = null,
+    isAccessible: Boolean = true
 ): Wish {
     val resolvedPhotos = when {
         imageUrls.isNotEmpty() -> imageUrls.filter { it.isNotBlank() }.take(5)
@@ -25,7 +30,7 @@ fun WishDto.toWish(
     return Wish(
         id = wishId,
         authorNickname = authorNickname.ifBlank { "Anonymous" },
-        scope = parseFeedScope(visibility),
+        visibility = parseWishVisibility(visibility),
         category = parseWishCategory(category),
         title = title,
         priceMinorUnits = price.roundToLong(),
@@ -41,14 +46,17 @@ fun WishDto.toWish(
         localVote = localVote,
         authorUserId = authorId.ifBlank { null },
         aiCommentSummary = aiCommentSummary,
-        aiSummaryUpdatedAt = if (aiSummaryUpdatedAt > 0L) Instant.ofEpochMilli(aiSummaryUpdatedAt) else null
+        aiSummaryUpdatedAt = if (aiSummaryUpdatedAt > 0L) Instant.ofEpochMilli(aiSummaryUpdatedAt) else null,
+        purchaseStatus = toPurchaseStatus(),
+        isAccessible = isAccessible,
+        isLikedByCurrentUser = !currentUserId.isNullOrBlank() && currentUserId in likedUserIds
     )
 }
 
 fun Wish.toWishDto(
     authorProfileUrl: String = "",
     likedUserIds: List<String> = emptyList(),
-    status: String = "VOTING",
+    status: String = purchaseStatus.toDtoStatus(),
     satisfactionRating: Float = 0f,
     purchaseReview: String = ""
 ): WishDto {
@@ -66,7 +74,7 @@ fun Wish.toWishDto(
         description = description,
         imageUrl = limitedPhotos.firstOrNull().orEmpty(),
         imageUrls = limitedPhotos,
-        visibility = scope.toDtoVisibility(),
+        visibility = visibility.toDtoVisibility(),
         isUrgent = cardVariant == WishCardVariant.AccentContrast,
         deadlineMillis = endsAt?.toEpochMilli() ?: 0L,
         buyCount = buyVotes,
@@ -178,17 +186,26 @@ fun VoteChoice.toVoteDto(
     )
 }
 
-private fun parseFeedScope(raw: String): FeedScope {
+/** "FRIENDS" is the stored value for Followers wishes (kept to avoid a data migration). */
+fun parseWishVisibility(raw: String): WishVisibility {
     return when (raw.trim().uppercase()) {
-        "FRIENDS", "FRIEND", "친구" -> FeedScope.Friends
-        else -> FeedScope.Public
+        "FRIENDS", "FRIEND", "FOLLOWERS", "친구" -> WishVisibility.Followers
+        else -> WishVisibility.Everyone
     }
 }
 
-private fun FeedScope.toDtoVisibility(): String {
+fun WishVisibility.toDtoVisibility(): String {
     return when (this) {
-        FeedScope.Friends -> "FRIENDS"
-        FeedScope.Public -> "ALL"
+        WishVisibility.Followers -> "FRIENDS"
+        WishVisibility.Everyone -> "ALL"
+    }
+}
+
+fun PurchaseStatus.toDtoStatus(): String {
+    return when (this) {
+        PurchaseStatus.Voting -> "VOTING"
+        PurchaseStatus.Bought -> "BOUGHT"
+        PurchaseStatus.NotBought -> "NOT_BOUGHT"
     }
 }
 

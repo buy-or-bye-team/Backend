@@ -19,7 +19,7 @@ class FeedSortingTest {
     ) = Wish(
         id = id,
         authorNickname = id,
-        scope = FeedScope.Public,
+        visibility = WishVisibility.Everyone,
         category = WishCategory.Electronics,
         title = id,
         priceMinorUnits = price,

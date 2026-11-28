@@ -8,7 +8,9 @@ import com.example.buyorbye.data.model.PointHistoryDto
 import com.example.buyorbye.data.model.UserDto
 import com.example.buyorbye.data.model.VoteDto
 import com.example.buyorbye.data.model.WishDto
+import com.example.buyorbye.data.model.parsePurchaseStatus
 import com.example.buyorbye.data.model.parseVoteChoice
+import com.example.buyorbye.data.model.parseWishVisibility
 import com.example.buyorbye.data.model.toDtoChoice
 import com.example.buyorbye.data.model.toPurchaseReviewOrNull
 import com.example.buyorbye.data.model.toVoteChoiceOrNull
@@ -22,9 +24,11 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.tasks.await
 import java.time.Instant
@@ -135,10 +139,16 @@ class FirebaseFeedRepository(
         awaitClose { listener.remove() }
     }
 
-    // 3-B. UI(Wish 도메인 모델)용 통합 피드 실시간 조회 (FeedSortOption 6종 정렬 적용)
+    /**
+     * 3-B. 홈 피드 실시간 조회 (FeedSortOption 6종 정렬 적용)
+     * - Following 탭: 내가 팔로우한 사람의 글 (공개 범위 무관, 내 글 제외)
+     * - All 탭: 내가 볼 수 있는 모든 글 (Everyone 글 + 팔로우한 사람의 Followers 글 + 내 글)
+     * - 두 탭 모두 마감됐거나 구매 결과가 등록된 글, 숨긴 글은 제외한다.
+     * - 마감 시각이 지난 글이 1분 안에 빠지도록 주기적으로 다시 계산한다.
+     */
     fun observeWishFeed(
         currentUserId: String?,
-        scope: FeedScope? = null,
+        tab: HomeFeedTab = HomeFeedTab.All,
         category: WishCategory? = null,
         sort: FeedSortOption = FeedSortOption.Newest
     ): Flow<List<Wish>> {
@@ -163,23 +173,25 @@ class FirebaseFeedRepository(
             wishesFlow,
             userVotesFlow,
             hiddenIdsFlow,
-            followingIdsFlow
-        ) { wishDtos, voteItems, hiddenIds, followingIds ->
+            followingIdsFlow,
+            clockFlow()
+        ) { wishDtos, voteItems, hiddenIds, followingIds, nowMillis ->
             val votesMap = voteItems.associate { it.wishId to it.choice }
 
             val mapped = wishDtos
                 .asSequence()
                 .filter { it.wishId !in hiddenIds }
                 .filter { dto ->
-                    val isFriendPost = dto.isFriendsOnly()
-                    val isAllowedFriend = !currentUserId.isNullOrBlank() &&
-                        (dto.authorId == currentUserId || dto.authorId in followingIds)
-
-                    when (scope) {
-                        FeedScope.Friends -> isFriendPost && isAllowedFriend
-                        FeedScope.Public -> !isFriendPost
-                        null -> !isFriendPost || isAllowedFriend
-                    }
+                    isShownInHomeFeed(
+                        tab = tab,
+                        visibility = parseWishVisibility(dto.visibility),
+                        authorId = dto.authorId,
+                        status = parsePurchaseStatus(dto.status),
+                        deadlineMillis = dto.deadlineMillis,
+                        viewerId = currentUserId,
+                        viewerFollowingIds = followingIds,
+                        nowMillis = nowMillis
+                    )
                 }
                 .map { dto ->
                     dto.toWish(
@@ -194,7 +206,10 @@ class FirebaseFeedRepository(
         }
     }
 
-    // 3-C. 위시 상세 단건 실시간 구독 (현재 사용자의 localVote 포함). 위시가 삭제되면 null.
+    /**
+     * 3-C. 위시 상세 단건 실시간 구독 (현재 사용자의 localVote 포함). 위시가 삭제되면 null.
+     * 언팔 등으로 더 볼 수 없게 된 Followers 글이면 isAccessible = false 로 내려준다.
+     */
     fun observeWishById(wishId: String, currentUserId: String?): Flow<Wish?> {
         val wishFlow: Flow<WishDto?> = callbackFlow {
             val listener = wishesCollection
@@ -214,8 +229,18 @@ class FirebaseFeedRepository(
             flowOf(null)
         }
 
-        return combine(wishFlow, voteFlow) { dto, vote ->
-            dto?.toWish(currentUserId = currentUserId, localVote = vote)
+        val followingIdsFlow: Flow<Set<String>> = if (!currentUserId.isNullOrBlank()) {
+            observeFollowingIds(currentUserId)
+        } else {
+            flowOf(emptySet())
+        }
+
+        return combine(wishFlow, voteFlow, followingIdsFlow) { dto, vote, followingIds ->
+            dto?.toWish(
+                currentUserId = currentUserId,
+                localVote = vote,
+                isAccessible = dto.isViewableBy(currentUserId, followingIds)
+            )
         }
     }
 
@@ -253,8 +278,9 @@ class FirebaseFeedRepository(
      * - 최초 투표: 카운트 +1, 포인트 적립(댓글 포함 시 보너스), 작성자에게 VOTE 알림 생성
      * - Buy <-> Bye 전환: 이전 선택 -1 / 새 선택 +1, 포인트 미적립, 알림 없음
      * - 같은 선택 재투표: 카운트 변화 없음
-     * - 마감(deadlineMillis) 이후: 투표 불가
+     * - 마감(deadlineMillis) 이후 또는 구매 결과 등록 후: 신규 투표·투표 변경 불가
      * - 작성자 본인 위시: 투표 불가
+     * - 볼 수 없는 Followers 글(작성자를 팔로우하지 않음): 투표 불가
      *
      * @return 이번 호출로 적립된 포인트 (전환/동일 선택 시 0)
      */
@@ -292,6 +318,14 @@ class FirebaseFeedRepository(
                 val now = System.currentTimeMillis()
                 if (isOwnWish(wish.authorId, voterId)) {
                     throw IllegalStateException("You cannot vote on your own wish.")
+                }
+                val voterFollowingIds = voterSnapshot.toObject(UserDto::class.java)
+                    ?.followingIds?.toSet().orEmpty()
+                if (!wish.isViewableBy(voterId, voterFollowingIds)) {
+                    throw IllegalStateException(ERROR_FOLLOWERS_ONLY)
+                }
+                if (isResultPosted(parsePurchaseStatus(wish.status))) {
+                    throw IllegalStateException(ERROR_VOTE_RESULT_POSTED)
                 }
                 if (isVotingClosed(wish.deadlineMillis, now)) {
                     throw IllegalStateException("Voting has ended for this wish.")
@@ -415,7 +449,12 @@ class FirebaseFeedRepository(
         awaitClose { listener.remove() }
     }
 
-    // 7. 댓글 단독 작성 (commentCount 동기화)
+    /**
+     * 7. 댓글 단독 작성 (commentCount 동기화)
+     * - 구매 결과 등록 후: 작성 불가
+     * - 마감 후라도 결과 등록 전이면 작성 가능하고, 위시 작성자 본인도 작성 가능
+     * - 볼 수 없는 Followers 글: 작성 불가
+     */
     suspend fun addComment(
         wishId: String,
         authorId: String,
@@ -430,11 +469,21 @@ class FirebaseFeedRepository(
 
             val wishRef = wishesCollection.document(wishId)
             val commentRef = wishRef.collection("comments").document()
+            val authorRef = usersCollection.document(authorId)
 
             db.runTransaction { transaction ->
                 val wishSnap = transaction.get(wishRef)
-                if (!wishSnap.exists()) {
-                    throw IllegalStateException("Wish not found.")
+                val authorSnap = transaction.get(authorRef)
+                val wish = wishSnap.toWishDtoOrNull()
+                    ?: throw IllegalStateException("Wish not found.")
+
+                val authorFollowingIds = authorSnap.toObject(UserDto::class.java)
+                    ?.followingIds?.toSet().orEmpty()
+                if (!wish.isViewableBy(authorId, authorFollowingIds)) {
+                    throw IllegalStateException(ERROR_FOLLOWERS_ONLY)
+                }
+                if (isResultPosted(parsePurchaseStatus(wish.status))) {
+                    throw IllegalStateException(ERROR_COMMENT_RESULT_POSTED)
                 }
 
                 val commentDto = CommentDto(
@@ -457,7 +506,7 @@ class FirebaseFeedRepository(
         }
     }
 
-    // 8. 본인 댓글 수정 (AI 요약 캐시 무효화)
+    // 8. 본인 댓글 수정 (AI 요약 캐시 무효화). 구매 결과 등록 후에는 불가
     suspend fun updateComment(
         wishId: String,
         commentId: String,
@@ -480,6 +529,9 @@ class FirebaseFeedRepository(
                 if (existing.authorId != authorId) {
                     throw IllegalStateException("You can only edit your own comments.")
                 }
+                if (wishSnap.toWishDtoOrNull()?.hasPostedResult() == true) {
+                    throw IllegalStateException(ERROR_COMMENT_EDIT_RESULT_POSTED)
+                }
 
                 transaction.update(commentRef, "content", trimmed)
                 if (wishSnap.exists()) {
@@ -499,7 +551,7 @@ class FirebaseFeedRepository(
         val data: Map<String, Any?>
     )
 
-    // 9. 본인 댓글 삭제 (commentCount 차감 동기화) — Undo 복구용 스냅샷 반환
+    // 9. 본인 댓글 삭제 (commentCount 차감 동기화) — Undo 복구용 스냅샷 반환. 구매 결과 등록 후에는 불가
     suspend fun deleteComment(
         wishId: String,
         commentId: String,
@@ -517,6 +569,9 @@ class FirebaseFeedRepository(
 
                 if (existing.authorId != authorId) {
                     throw IllegalStateException("You can only delete your own comments.")
+                }
+                if (wishSnap.toWishDtoOrNull()?.hasPostedResult() == true) {
+                    throw IllegalStateException(ERROR_COMMENT_DELETE_RESULT_POSTED)
                 }
 
                 val currentCount = (wishSnap.getLong("commentCount") ?: 0L).toInt()
@@ -543,7 +598,7 @@ class FirebaseFeedRepository(
         }
     }
 
-    // 9-B. 삭제 직후 Undo — 본인 댓글만, 이미 복구된 경우 중복 증가 없이 무시
+    // 9-B. 삭제 직후 Undo — 본인 댓글만, 이미 복구된 경우 중복 증가 없이 무시. 구매 결과 등록 후에는 불가
     suspend fun restoreComment(
         snapshot: DeletedCommentSnapshot,
         requesterId: String
@@ -558,10 +613,12 @@ class FirebaseFeedRepository(
 
             db.runTransaction { transaction ->
                 val wishSnap = transaction.get(wishRef)
-                if (!wishSnap.exists()) {
-                    throw IllegalStateException("Wish not found.")
-                }
+                val wish = wishSnap.toWishDtoOrNull()
+                    ?: throw IllegalStateException("Wish not found.")
                 val commentSnap = transaction.get(commentRef)
+                if (!commentSnap.exists() && wish.hasPostedResult()) {
+                    throw IllegalStateException(ERROR_COMMENT_RESTORE_RESULT_POSTED)
+                }
                 if (!commentSnap.exists()) {
                     transaction.set(commentRef, snapshot.data)
                     transaction.update(
@@ -604,7 +661,7 @@ class FirebaseFeedRepository(
         }
     }
 
-    // 11. 숨김(Not interested) 처리한 위시 목록 — 최근 숨김 순
+    // 11. 숨김(Not interested) 처리한 위시 목록 — 최근 숨김 순. 볼 수 없게 된 글은 isAccessible = false
     suspend fun getHiddenWishes(userId: String): Result<List<Wish>> {
         return try {
             val hiddenSnapshot = usersCollection
@@ -618,8 +675,9 @@ class FirebaseFeedRepository(
 
             val dtosById = fetchWishesByIds(orderedIds)
             val votes = fetchUserVotes(userId)
+            val followingIds = fetchFollowingIds(userId)
             val wishes = orderedIds.mapNotNull { id ->
-                dtosById[id]?.toWish(currentUserId = userId, localVote = votes[id])
+                dtosById[id]?.toWishFor(userId, followingIds, votes[id])
             }
             Result.success(wishes)
         } catch (e: Exception) {
@@ -630,7 +688,7 @@ class FirebaseFeedRepository(
     /**
      * 12. 내가 쓴 댓글 목록 (My comments) — 최신순.
      * collectionGroup("comments")의 authorId 단일 필드 인덱스(컬렉션 그룹 범위)가 필요하다.
-     * 삭제된 위시에 달린 댓글은 제외한다.
+     * 삭제된 위시에 달린 댓글은 제외한다. 볼 수 없게 된 위시의 댓글은 남기고 wish.isAccessible = false.
      */
     suspend fun getMyComments(userId: String): Result<List<OwnedComment>> {
         return try {
@@ -647,13 +705,14 @@ class FirebaseFeedRepository(
 
             val dtosById = fetchWishesByIds(comments.map { it.wishId }.distinct())
             val votes = fetchUserVotes(userId)
+            val followingIds = fetchFollowingIds(userId)
             val owned = comments
                 .sortedByDescending { it.createdAt }
                 .mapNotNull { comment ->
                     val wishDto = dtosById[comment.wishId] ?: return@mapNotNull null
                     OwnedComment(
                         commentId = comment.commentId,
-                        wish = wishDto.toWish(currentUserId = userId, localVote = votes[comment.wishId]),
+                        wish = wishDto.toWishFor(userId, followingIds, votes[comment.wishId]),
                         content = comment.content,
                         createdAt = Instant.ofEpochMilli(comment.createdAt)
                     )
@@ -678,19 +737,14 @@ class FirebaseFeedRepository(
                 .get()
                 .await()
 
-            val canSeeFriendsPosts = when {
-                viewerId.isNullOrBlank() -> false
-                viewerId == userId -> true
-                else -> {
-                    val viewer = usersCollection.document(viewerId).get().await()
-                        .toObject(UserDto::class.java)
-                    viewer?.followingIds?.contains(userId) == true
-                }
+            val viewerFollowingIds = when {
+                viewerId.isNullOrBlank() || viewerId == userId -> emptySet()
+                else -> fetchFollowingIds(viewerId)
             }
 
             val visibleDtos = wishSnapshot.documents
                 .mapNotNull { it.toWishDtoOrNull() }
-                .filter { canSeeFriendsPosts || !it.isFriendsOnly() }
+                .filter { it.isViewableBy(viewerId, viewerFollowingIds) }
                 .sortedByDescending { it.createdAt }
 
             val votes = if (viewerId.isNullOrBlank()) emptyMap() else fetchUserVotes(viewerId)
@@ -749,6 +803,7 @@ class FirebaseFeedRepository(
     /**
      * 13. 내가 투표한 위시 목록 (My votes) — 최근 투표(전환 포함)순.
      * users/{userId}/userVotes 기준이며, 삭제된 위시는 제외한다.
+     * 언팔 등으로 볼 수 없게 된 위시도 목록에 남기고 isAccessible = false 로 내려준다 (상세 이동 금지).
      */
     suspend fun getMyVotedWishes(userId: String): Result<List<Wish>> {
         return try {
@@ -764,14 +819,53 @@ class FirebaseFeedRepository(
             }
 
             val dtosById = fetchWishesByIds(records.map { it.wishId })
+            val followingIds = fetchFollowingIds(userId)
             val wishes = latestVotesFirst(records, dtosById.keys).mapNotNull { record ->
-                dtosById[record.wishId]?.toWish(currentUserId = userId, localVote = record.choice)
+                dtosById[record.wishId]?.toWishFor(userId, followingIds, record.choice)
             }
             Result.success(wishes)
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
+
+    /**
+     * 15. 내가 좋아요한 위시 목록 (My page > Liked) — 위시 작성 최신순.
+     * 좋아요 시각은 저장하지 않으므로 좋아요한 순서가 아니라 위시 작성 시각 기준이다.
+     * 삭제된 위시는 자연히 빠지고, 볼 수 없게 된 위시는 isAccessible = false 로 내려준다.
+     */
+    suspend fun getLikedWishes(userId: String): Result<List<Wish>> {
+        return try {
+            val snapshot = wishesCollection
+                .whereArrayContains("likedUserIds", userId)
+                .get()
+                .await()
+            val votes = fetchUserVotes(userId)
+            val followingIds = fetchFollowingIds(userId)
+            val wishes = snapshot.documents
+                .mapNotNull { it.toWishDtoOrNull() }
+                .sortedWith(compareByDescending<WishDto> { it.createdAt }.thenBy { it.wishId })
+                .map { it.toWishFor(userId, followingIds, votes[it.wishId]) }
+            Result.success(wishes)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun fetchFollowingIds(userId: String): Set<String> =
+        usersCollection.document(userId).get().await()
+            .toObject(UserDto::class.java)
+            ?.followingIds?.toSet().orEmpty()
+
+    private fun WishDto.toWishFor(
+        viewerId: String,
+        viewerFollowingIds: Set<String>,
+        localVote: VoteChoice?
+    ): Wish = toWish(
+        currentUserId = viewerId,
+        localVote = localVote,
+        isAccessible = isViewableBy(viewerId, viewerFollowingIds)
+    )
 
     private suspend fun fetchWishesByIds(ids: List<String>): Map<String, WishDto> {
         if (ids.isEmpty()) return emptyMap()
@@ -870,11 +964,30 @@ class FirebaseFeedRepository(
             if (dto.wishId.isBlank()) dto.copy(wishId = id) else dto
         }
 
-    private fun WishDto.isFriendsOnly(): Boolean = visibility.equals("FRIENDS", ignoreCase = true)
+    private fun WishDto.isViewableBy(viewerId: String?, viewerFollowingIds: Set<String>): Boolean =
+        canViewWish(parseWishVisibility(visibility), authorId, viewerId, viewerFollowingIds)
+
+    private fun WishDto.hasPostedResult(): Boolean = isResultPosted(parsePurchaseStatus(status))
+
+    /** Emits the current time now and then every minute, so deadline-based filters re-run. */
+    private fun clockFlow(): Flow<Long> = flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(CLOCK_TICK_MILLIS)
+        }
+    }
 
     private companion object {
         const val MAX_IMAGES = 5
         const val WHERE_IN_LIMIT = 30
         const val DEFAULT_NICKNAME = "Anonymous"
+        const val CLOCK_TICK_MILLIS = 60_000L
+
+        const val ERROR_FOLLOWERS_ONLY = "This wish is only visible to followers."
+        const val ERROR_VOTE_RESULT_POSTED = "Voting is closed because the result has been posted."
+        const val ERROR_COMMENT_RESULT_POSTED = "Comments are closed because the result has been posted."
+        const val ERROR_COMMENT_EDIT_RESULT_POSTED = "Comments can no longer be edited after the result is posted."
+        const val ERROR_COMMENT_DELETE_RESULT_POSTED = "Comments can no longer be deleted after the result is posted."
+        const val ERROR_COMMENT_RESTORE_RESULT_POSTED = "Comments can no longer be restored after the result is posted."
     }
 }

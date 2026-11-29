@@ -65,7 +65,7 @@ git show 06897b8:app/google-services.json > app/google-services.json
 
 | 용도 | 경로 | 업로드 API |
 |---|---|---|
-| 위시 이미지 | `wish_images/{userId}/{uuid}.jpg` | `FirebaseFeedRepository.uploadWishImage(userId, uri)` |
+| 위시 이미지 | `wish_images/{userId}/{uuid}.{jpg|png|webp...}` | `FirebaseFeedRepository.uploadWishImage(userId, uri)` |
 | 프로필 이미지 (예약 경로) | `profile_images/{userId}/{fileName}` | 아직 업로드 API 없음 |
 
 `storage.rules` 정책:
@@ -74,7 +74,7 @@ git show 06897b8:app/google-services.json > app/google-services.json
 - **업로드/수정**: 경로의 `{userId}`가 로그인 사용자 UID와 같아야 함.
 - **파일 조건**: `image/*` 타입 + **5MB 미만**. 초과 시 `StorageException`(권한 거부)으로 실패합니다.
   → 업로드 전에 **리사이즈/압축(JPEG)** 을 권장합니다.
-- `uploadWishImage`는 `contentType = image/jpeg`로 업로드합니다.
+- `uploadWishImage`는 사진의 원본 형식(JPEG·PNG·WebP 등)을 그대로 유지해 업로드합니다. 이미지가 아닌 파일은 `Please choose an image file.`로 실패합니다.
 
 ### 1-3. 인증 필수
 

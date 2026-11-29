@@ -113,11 +113,11 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 | WISH-02 | 포인트 부족 | A 20P | 위시 작성 | `Not enough points. (Balance: 20P, required: 30P)` | 위시·내역 생성 안 됨, 포인트 그대로 | |
 | WISH-03 | 위시 삭제 권한 | W1 작성자 A | B가 `deleteWish(W1, B)` / A가 `deleteWish(W1, A)` | B: `You can only delete your own wishes.` / A: 성공 | A 시도 후 `wishes/W1` 삭제 | |
 | VOTE-01 | 최초 투표 | B 미투표, W1 마감 전 | `voteWish(W1, B, Buy)` | `Result.success(10)` | `W1.buyCount` +1 · `wishes/W1/votes/B` `{choice: BUY, updatedAt: 0}` · `users/B/userVotes/W1` · B **+10P** `Voted` · `users/A/alerts` 에 **VOTE** 알림 (`@{B} voted Buy on your wish`) | |
-| VOTE-02 | 투표 + 댓글 | C 미투표 | `submitVoteAndComment(W1, C, ..., "BYE", "Do you need it?")` | `Result.success(20)` | `byeCount` +1 · 댓글 1개 (`voteChoice: BYE`) · `commentCount` +1 · C **+20P** `Voted and commented` · A에게 VOTE 알림 | |
+| VOTE-02 | 투표 + 댓글 | C 미투표 | `submitVoteAndComment(W1, C, ..., "BYE", "Do you need it?")` | `Result.success(20)` | `byeCount` +1 · 댓글 1개 (`voteChoice: BYE`) · `commentCount` +1 · C **+10P** `Voted` + **+10P** `Commented` (내역 2건) · `users/C/commentRewards/W1` · A에게 VOTE 알림 | |
 | VOTE-03 | Buy → Bye 전환 | VOTE-01 완료 | `voteWish(W1, B, Bye)` | `Result.success(0)` | `buyCount` -1, `byeCount` +1 · `votes/B.choice = BYE`, `updatedAt` > 0, `createdAt` 유지 · **포인트 변화 없음, 알림 생성 안 됨** | |
 | VOTE-04 | Bye → Buy 재전환 | VOTE-03 완료 | `voteWish(W1, B, Buy)` | `0` | 카운트가 VOTE-01 직후와 같아짐 · 포인트·알림 없음 | |
 | VOTE-05 | 같은 선택 재투표 | B = Buy | `voteWish(W1, B, Buy)` | `0` | 변화 없음 | |
-| VOTE-06 | 전환 + 댓글 | B = Buy | `submitVoteAndComment(..., "BYE", "Changed my mind")` | `0` | 카운트 전환 · 댓글 추가 · `commentCount` +1 · **포인트 없음** | |
+| VOTE-06 | 전환 + 댓글 | B = Buy | `submitVoteAndComment(..., "BYE", "Changed my mind")` | `0` (B가 W1에 이미 댓글을 쓴 경우) / `10` (W1 첫 댓글인 경우) | 카운트 전환 · 댓글 추가 · `commentCount` +1 · 투표 포인트 없음 · 첫 댓글이면 +10P `Commented` | |
 | VOTE-07 | **마감 후 최초 투표 차단** | W7 `deadlineMillis` = 과거 | C가 `voteWish(W7, C, Buy)` | `Voting has ended for this wish.` | 변화 없음 (카운트·포인트·알림·votes 문서) | |
 | VOTE-08 | **마감 후 전환 차단** | B가 마감 전 W7에 Buy | 마감 후 `voteWish(W7, B, Bye)` | `Voting has ended for this wish.` | `votes/B.choice` = BUY 유지 | |
 | VOTE-09 | 마감 없음 | W5 `deadlineMillis = 0` | 언제든 투표 | 성공 | 정상 반영 | |
@@ -158,7 +158,12 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 
 | ID | 시나리오 | 사전 조건 | 실행 절차 | 기대 결과 | 기대 DB 상태 | 결과 |
 |---|---|---|---|---|---|---|
-| CMT-01 | 댓글 작성 | – | `addComment(W2, B, "jisoo", content = "Go for it")` | `commentId` 반환 · `observeComments` 맨 아래에 표시 | `comments/{id}` 생성 · `W2.commentCount` +1 | |
+| CMT-01 | 댓글 작성 | – | `addComment(W2, B, "jisoo", content = "Go for it")` | `commentId` 반환 · `observeComments` 맨 아래에 표시 | `comments/{id}` 생성 · `W2.commentCount` +1 · B **+10P** `Commented` (W2 첫 댓글) · `users/B/commentRewards/W2` | |
+| CMT-01b | 두 번째 댓글 | CMT-01 | `addComment(W2, B, ..., "One more")` | 성공 | 댓글 추가 · **포인트 없음** | |
+| CMT-01c | 삭제 후 재작성 | CMT-01, B가 W2 댓글을 모두 삭제 | `addComment(W2, B, ...)` | 성공 | **포인트 없음** (`commentRewards/W2` 유지) | |
+| CMT-01d | 본인 위시 댓글 | W2 작성자 A | `addComment(W2, A, ...)` | 성공 | **포인트 없음** | |
+| CMT-01e | 댓글 먼저, 투표 나중 | C가 W3에 투표·댓글 없음 | `addComment(W3, C, ...)` → `voteWish(W3, C, Buy)` | `commentId` → `Result.success(10)` | C +10P `Commented` → +10P `Voted` (합계 +20P) | |
+| CMT-01f | 규칙: 지급 기록 보호 | CMT-01 | B가 `users/B/commentRewards/W2` 삭제 / C가 조회 | `PERMISSION_DENIED` | 변화 없음 | |
 | CMT-02 | 빈 댓글 | – | `addComment(..., content = "   ")` | `Please enter a comment.` | 변화 없음 | |
 | CMT-03 | 본인 댓글 수정 | CMT-01 | `updateComment(W2, id, B, "Edited")` | 성공 | `content = "Edited"` · `W2.aiSummaryUpdatedAt = 0` | |
 | CMT-04 | 타인 댓글 수정/삭제 | CMT-01 | C가 `updateComment` / `deleteComment` | `You can only edit your own comments.` / `You can only delete your own comments.` | 변화 없음 | |

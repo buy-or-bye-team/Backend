@@ -281,11 +281,11 @@ suspend fun toggleLikeWish(wishId: String, userId: String): Result<Boolean>     
 ✏️ suspend fun submitVoteAndComment(
        wishId: String, voterId: String, voterNickname: String, voterProfileUrl: String,
        choice: String,                 // "BUY" | "BYE" (대소문자 무관)
-       commentText: String = "", voteRewardPoints: Int = 10, commentBonusPoints: Int = 10
+       commentText: String = "", voteRewardPoints: Int = 10, commentRewardPoints: Int = 10
    ): Result<Int>                       // 이번 호출로 적립된 포인트
 ✏️ suspend fun voteWish(wishId: String, voterId: String, newChoice: VoteChoice, voterNickname: String = ""): Result<Int>
 fun observeComments(wishId: String, currentUserId: String? = null): Flow<List<WishComment>>
-✏️ suspend fun addComment(wishId: String, authorId: String, authorNickname: String, authorProfileUrl: String = "", content: String, voteChoice: String = ""): Result<String> // 결과 확정 후 실패
+✏️ suspend fun addComment(wishId: String, authorId: String, authorNickname: String, authorProfileUrl: String = "", content: String, voteChoice: String = "", commentRewardPoints: Int = 10): Result<String> // 결과 확정 후 실패 · 🆕 첫 댓글 +10P
 ✏️ suspend fun updateComment(wishId: String, commentId: String, authorId: String, newContent: String): Result<Unit>
 ✏️ suspend fun deleteComment(wishId: String, commentId: String, authorId: String): Result<DeletedCommentSnapshot> // 마감·결과 확정 후 실패
 ✏️ suspend fun restoreComment(snapshot: DeletedCommentSnapshot, requesterId: String): Result<Unit>             // 마감·결과 확정 후 실패
@@ -400,7 +400,13 @@ viewModelScope.launch {
 - **작성자 본인 위시에는 투표할 수 없습니다.** 상세/카드 화면에서 `wish.authorUserId == uid`이면 Buy/Bye 버튼을 숨기거나 비활성화하세요(Repository는 `You cannot vote on your own wish.`로 거부하고, Firestore 규칙도 작성자의 `votes` 문서 쓰기를 `PERMISSION_DENIED`로 차단).
 - 마감은 Repository가 단말 시각으로, **Firestore 규칙이 서버 시각(`request.time`)으로** 한 번 더 검사합니다. 단말 시계가 서버보다 늦으면 Repository를 통과해도 규칙에서 `PERMISSION_DENIED`로 실패할 수 있습니다.
 - UI에서는 `endsAt <= now`이거나 `purchaseStatus != Voting`이면 Buy/Bye 버튼을 비활성화하세요.
-- `submitVoteAndComment(choice = "BUY" | "BYE", commentText = ...)`는 투표와 댓글을 한 번에 처리합니다. 댓글 보너스도 **최초 투표일 때만** 지급됩니다.
+- 🆕 **투표 포인트와 댓글 포인트는 따로 지급됩니다** (순서 상관없음).
+  - 투표: 위시마다 **첫 투표만** +10P (`Voted`). Buy ↔ Bye 전환은 0P.
+  - 댓글: 위시마다 **첫 댓글만** +10P (`Commented`). 투표 여부와 상관없고, `addComment`로 써도 받습니다.
+  - 댓글을 지우고 다시 써도 다시 받지 않고, 본인 위시에 쓴 댓글은 0P입니다.
+  - 투표와 첫 댓글을 모두 하면 합계 +20P이고, 포인트 내역은 `Voted`와 `Commented` 두 건으로 남습니다. (`Voted and commented`는 더 이상 생기지 않습니다.)
+- 투표와 댓글을 따로 보내려면 `voteWish` + `addComment`를 쓰세요. `submitVoteAndComment(choice, commentText)`도 같은 규칙으로 동작하며, 반환값은 투표와 댓글 포인트의 합계입니다.
+- `addComment`의 반환값은 그대로 `commentId`입니다. 적립된 포인트는 `observeCurrentUser` / `observePointHistory`에 반영됩니다.
 
 ### 5-4. 위시 작성
 
@@ -515,7 +521,7 @@ UI에 그대로 노출해도 되는 영문 메시지입니다. (현재 타입화
 | 구매 확정 | `Final status must be BOUGHT or NOT_BOUGHT.` · `Only the author can post the purchase result.` |
 | 소셜 | `You cannot follow yourself.` · `Current user profile not found.` · `Target user profile not found.` · `Please enter a reason for the report.` · `You cannot report your own wish.` |
 
-포인트 내역 `reason` 값: `Sign-up welcome bonus`(+200) · `Wish posted ({title})`(-30) · `Voted`(+10) · `Voted and commented`(+20) · `Purchase review bonus`(+15)
+포인트 내역 `reason` 값: `Sign-up welcome bonus`(+200) · `Wish posted ({title})`(-30) · `Voted`(+10) · 🆕 `Commented`(+10) · `Purchase review bonus`(+15)
 
 ---
 
@@ -526,6 +532,7 @@ nicknames/{nicknameKey}            { uid, nickname, createdAt }            # 누
 users/{uid}                        UserDto                                 # 로그인 사용자 read
   ├─ pointHistory/{id}             PointHistoryDto                         # 본인만
   ├─ userVotes/{wishId}            VoteDto                                 # 본인만
+  ├─ commentRewards/{wishId}       { wishId, rewardedAt }                  # 본인만, 생성만 (댓글 포인트 1회 지급 기록)
   ├─ hiddenWishes/{wishId}         { wishId, hiddenAt }                    # 본인만
   ├─ reportedUsers/{authorUid}     { userId, reportedAt }                  # 본인만, 삭제 불가
   └─ alerts/{alertId}              AlertDto                                # 수신자만 read, isRead만 수정

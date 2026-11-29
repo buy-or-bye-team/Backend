@@ -278,12 +278,8 @@ fun observeWishes(category: String? = null, sortByPopular: Boolean = false): Flo
    ): Flow<List<Wish>>                                         // 마감·결과 확정·숨김 글 제외
 ✏️ fun observeWishById(wishId: String, currentUserId: String?): Flow<Wish?>             // 삭제 시 null, 접근 권한 만료 시 isAccessible = false
 suspend fun toggleLikeWish(wishId: String, userId: String): Result<Boolean>            // true = 좋아요 상태
-✏️ suspend fun submitVoteAndComment(
-       wishId: String, voterId: String, voterNickname: String, voterProfileUrl: String,
-       choice: String,                 // "BUY" | "BYE" (대소문자 무관)
-       commentText: String = "", voteRewardPoints: Int = 10, commentRewardPoints: Int = 10
-   ): Result<Int>                       // 이번 호출로 적립된 포인트
-✏️ suspend fun voteWish(wishId: String, voterId: String, newChoice: VoteChoice, voterNickname: String = ""): Result<Int>
+🗑️ submitVoteAndComment — 삭제됨. 투표는 voteWish, 댓글은 addComment로 따로 호출
+✏️ suspend fun voteWish(wishId: String, voterId: String, newChoice: VoteChoice, voterNickname: String = "", voteRewardPoints: Int = 10): Result<Int> // 이번 호출로 적립된 포인트
 fun observeComments(wishId: String, currentUserId: String? = null): Flow<List<WishComment>>
 ✏️ suspend fun addComment(wishId: String, authorId: String, authorNickname: String, authorProfileUrl: String = "", content: String, voteChoice: String = "", commentRewardPoints: Int = 10): Result<String> // 결과 확정 후 실패 · 🆕 첫 댓글 +10P
 ✏️ suspend fun updateComment(wishId: String, commentId: String, authorId: String, newContent: String): Result<Unit>
@@ -400,12 +396,12 @@ viewModelScope.launch {
 - **작성자 본인 위시에는 투표할 수 없습니다.** 상세/카드 화면에서 `wish.authorUserId == uid`이면 Buy/Bye 버튼을 숨기거나 비활성화하세요(Repository는 `You cannot vote on your own wish.`로 거부하고, Firestore 규칙도 작성자의 `votes` 문서 쓰기를 `PERMISSION_DENIED`로 차단).
 - 마감은 Repository가 단말 시각으로, **Firestore 규칙이 서버 시각(`request.time`)으로** 한 번 더 검사합니다. 단말 시계가 서버보다 늦으면 Repository를 통과해도 규칙에서 `PERMISSION_DENIED`로 실패할 수 있습니다.
 - UI에서는 `endsAt <= now`이거나 `purchaseStatus != Voting`이면 Buy/Bye 버튼을 비활성화하세요.
-- 🆕 **투표 포인트와 댓글 포인트는 따로 지급됩니다** (순서 상관없음).
+- 🆕 **투표와 댓글은 서로 관계없는 별개의 행동입니다.** 투표는 `voteWish`, 댓글은 `addComment`로 각각 호출하세요. (투표와 댓글을 한 번에 보내던 `submitVoteAndComment`는 삭제했습니다.)
+- 🆕 **포인트도 각각 따로 지급됩니다** (순서 상관없음).
   - 투표: 위시마다 **첫 투표만** +10P (`Voted`). Buy ↔ Bye 전환은 0P.
-  - 댓글: 위시마다 **첫 댓글만** +10P (`Commented`). 투표 여부와 상관없고, `addComment`로 써도 받습니다.
-  - 댓글을 지우고 다시 써도 다시 받지 않고, 본인 위시에 쓴 댓글은 0P입니다.
-  - 투표와 첫 댓글을 모두 하면 합계 +20P이고, 포인트 내역은 `Voted`와 `Commented` 두 건으로 남습니다. (`Voted and commented`는 더 이상 생기지 않습니다.)
-- 투표와 댓글을 따로 보내려면 `voteWish` + `addComment`를 쓰세요. `submitVoteAndComment(choice, commentText)`도 같은 규칙으로 동작하며, 반환값은 투표와 댓글 포인트의 합계입니다.
+  - 댓글: **같은 사용자·위시 조합에서 첫 댓글 1회만** +10P (`Commented`). 투표 여부와 상관없습니다.
+  - 첫 댓글을 지우고 다시 쓰거나, 삭제를 Undo(`restoreComment`)해도 다시 받지 않습니다. 본인 위시에 쓴 댓글은 0P입니다.
+  - 투표도 하고 첫 댓글도 쓰면 합계 +20P이고, 포인트 내역은 `Voted`와 `Commented` 두 건으로 남습니다. (`Voted and commented`는 더 이상 생기지 않습니다.)
 - `addComment`의 반환값은 그대로 `commentId`입니다. 적립된 포인트는 `observeCurrentUser` / `observePointHistory`에 반영됩니다.
 
 ### 5-4. 위시 작성
@@ -514,7 +510,7 @@ UI에 그대로 노출해도 되는 영문 메시지입니다. (현재 타입화
 | 닉네임 | `Nickname is required.` · `Nickname must be 2-10 characters.` · `Nickname cannot contain '/' or be a reserved name.` · `This nickname is already taken.` |
 | 인증 | `Sign in failed.` · `Google sign in failed.` · `User profile not found.` · `You are not signed in.` · `Could not load the user after sign up.` · `Could not assign a unique nickname. Please try again.` · `Could not upload the profile photo. Please try again.` · `Please choose an image file for your profile photo.` |
 | 위시 | `Wish not found.` · `Not enough points. (Balance: {n}P, required: {m}P)` · `You can only delete your own wishes.` |
-| 투표 | `Vote choice must be BUY or BYE.` · `Voting has ended for this wish.` · `Voting is closed because the result has been posted.` · `You cannot vote on your own wish.` |
+| 투표 | `Voting has ended for this wish.` · `Voting is closed because the result has been posted.` · `You cannot vote on your own wish.` |
 | 공개 범위 | `This wish is only visible to followers.` (투표 · 댓글 작성 · AI 요약) |
 | AI 요약 | `Could not summarize the comments. Please try again.` · `Please sign in to continue.` |
 | 댓글 | `Please enter a comment.` · `Please enter the updated comment.` · `Comment not found.` · `You can only edit your own comments.` · `You can only delete your own comments.` · `You can only restore your own comments.` · `Comments are closed because the result has been posted.` · `Comments can no longer be edited after the result is posted.` · `Comments can no longer be deleted after the result is posted.` · `Comments can no longer be restored after the result is posted.` |

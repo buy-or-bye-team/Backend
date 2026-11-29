@@ -9,7 +9,6 @@ import com.example.buyorbye.data.model.UserDto
 import com.example.buyorbye.data.model.VoteDto
 import com.example.buyorbye.data.model.WishDto
 import com.example.buyorbye.data.model.parsePurchaseStatus
-import com.example.buyorbye.data.model.parseVoteChoice
 import com.example.buyorbye.data.model.parseWishVisibility
 import com.example.buyorbye.data.model.toDtoChoice
 import com.example.buyorbye.data.model.toPurchaseReviewOrNull
@@ -18,11 +17,13 @@ import com.example.buyorbye.data.model.toWish
 import com.example.buyorbye.data.model.toWishCommentOrNull
 import com.example.buyorbye.data.storage.imageFileExtensionFor
 import com.example.buyorbye.data.storage.imageMimeTypeOf
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Transaction
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.channels.awaitClose
@@ -285,8 +286,8 @@ class FirebaseFeedRepository(
     }
 
     /**
-     * 5. Buy/Bye 투표(+ 선택 댓글)
-     * - 최초 투표: 카운트 +1, 포인트 적립(댓글 포함 시 보너스), 작성자에게 VOTE 알림 생성
+     * 5. Buy/Bye 투표 — 댓글과는 별개의 행동이다 (댓글은 addComment).
+     * - 최초 투표: 카운트 +1, 투표 포인트 적립 ("Voted"), 작성자에게 VOTE 알림 생성
      * - Buy <-> Bye 전환: 이전 선택 -1 / 새 선택 +1, 포인트 미적립, 알림 없음
      * - 같은 선택 재투표: 카운트 변화 없음
      * - 마감(deadlineMillis) 이후 또는 구매 결과 등록 후: 신규 투표·투표 변경 불가
@@ -295,27 +296,18 @@ class FirebaseFeedRepository(
      *
      * @return 이번 호출로 적립된 포인트 (전환/동일 선택 시 0)
      */
-    suspend fun submitVoteAndComment(
+    suspend fun voteWish(
         wishId: String,
         voterId: String,
-        voterNickname: String,
-        voterProfileUrl: String,
-        choice: String,
-        commentText: String = "",
-        voteRewardPoints: Int = 10,
-        commentBonusPoints: Int = 10
+        newChoice: VoteChoice,
+        voterNickname: String = "",
+        voteRewardPoints: Int = 10
     ): Result<Int> {
         return try {
-            val newChoice = parseVoteChoice(choice)
-                ?: throw IllegalArgumentException("Vote choice must be BUY or BYE.")
-
             val wishRef = wishesCollection.document(wishId)
             val voteRef = wishRef.collection("votes").document(voterId)
             val voterRef = usersCollection.document(voterId)
             val userVoteRef = voterRef.collection("userVotes").document(wishId)
-            val historyRef = voterRef.collection("pointHistory").document()
-            val trimmedComment = commentText.trim()
-            val hasComment = trimmedComment.isNotEmpty()
 
             val earned = db.runTransaction { transaction ->
                 // Firestore 트랜잭션은 모든 읽기를 쓰기보다 먼저 수행해야 한다.
@@ -348,10 +340,7 @@ class FirebaseFeedRepository(
                     null
                 }
                 val delta = computeVoteDelta(previousVote?.toVoteChoiceOrNull(), newChoice)
-                val earnedPoints = votePointsFor(delta, hasComment, voteRewardPoints, commentBonusPoints)
-                val resolvedNickname = voterNickname
-                    .ifBlank { voterSnapshot.getString("nickname").orEmpty() }
-                    .ifBlank { DEFAULT_NICKNAME }
+                val votePoints = votePointsFor(delta, voteRewardPoints)
 
                 if (!delta.isNoOp) {
                     val voteDto = VoteDto(
@@ -370,38 +359,13 @@ class FirebaseFeedRepository(
                     )
                 }
 
-                if (hasComment) {
-                    val commentRef = wishRef.collection("comments").document()
-                    val commentDto = CommentDto(
-                        commentId = commentRef.id,
-                        wishId = wishId,
-                        authorId = voterId,
-                        authorNickname = resolvedNickname,
-                        authorProfileUrl = voterProfileUrl,
-                        voteChoice = newChoice.toDtoChoice(),
-                        content = trimmedComment,
-                        createdAt = now
-                    )
-                    transaction.set(commentRef, commentDto)
-                    // Reset the AI summary cache: createdAt is device time, so it cannot be trusted to be newer.
-                    transaction.update(
-                        wishRef,
-                        mapOf("commentCount" to FieldValue.increment(1), "aiSummaryUpdatedAt" to 0L)
-                    )
-                }
-
-                if (earnedPoints > 0) {
-                    val historyDto = PointHistoryDto(
-                        historyId = historyRef.id,
-                        amount = earnedPoints,
-                        reason = if (hasComment) "Voted and commented" else "Voted"
-                    )
-                    transaction.update(voterRef, "points", FieldValue.increment(earnedPoints.toLong()))
-                    transaction.set(historyRef, historyDto)
-                }
+                transaction.awardPoints(voterRef, votePoints, REASON_VOTED)
 
                 // 최초 투표 시에만 작성자에게 VOTE 알림 (본인 글 투표는 위에서 차단됨)
                 if (delta.isFirstVote && wish.authorId.isNotBlank()) {
+                    val resolvedNickname = voterNickname
+                        .ifBlank { voterSnapshot.getString("nickname").orEmpty() }
+                        .ifBlank { DEFAULT_NICKNAME }
                     val alertRef = usersCollection.document(wish.authorId).collection("alerts").document()
                     val alert = AlertDto(
                         alertId = alertRef.id,
@@ -418,7 +382,7 @@ class FirebaseFeedRepository(
                     transaction.set(alertRef, alert)
                 }
 
-                earnedPoints
+                votePoints
             }.await()
 
             Result.success(earned)
@@ -426,20 +390,6 @@ class FirebaseFeedRepository(
             Result.failure(e)
         }
     }
-
-    // 5-B. 댓글 없이 투표만 (전환 허용, 최초 1회 적립, 마감 후 불가) — submitVoteAndComment와 동일 규칙
-    suspend fun voteWish(
-        wishId: String,
-        voterId: String,
-        newChoice: VoteChoice,
-        voterNickname: String = ""
-    ): Result<Int> = submitVoteAndComment(
-        wishId = wishId,
-        voterId = voterId,
-        voterNickname = voterNickname,
-        voterProfileUrl = "",
-        choice = newChoice.toDtoChoice()
-    )
 
     // 6. 특정 위시리스트 댓글 목록 실시간 조회
     fun observeComments(
@@ -465,7 +415,11 @@ class FirebaseFeedRepository(
     }
 
     /**
-     * 7. 댓글 단독 작성 (commentCount 동기화)
+     * 7. 댓글 작성 (commentCount 동기화) — 투표와는 별개의 행동이다.
+     * - 같은 사용자·위시 조합에서 첫 댓글 1회만 포인트 적립 ("Commented"). 투표 여부·순서와 무관
+     * - 삭제 후 재작성, 삭제 Undo(restoreComment), 본인 위시 댓글은 적립하지 않는다
+     *   (users/{uid}/commentRewards/{wishId} = "이 위시의 댓글 보상 자격을 사용함". 댓글을 쓰거나 지울 때
+     *   포인트 지급 여부와 상관없이 남기고, 지우지 않는다. 그래서 이 변경 전에 쓴 댓글도 지우는 순간 기록된다)
      * - 구매 결과 등록 후: 작성 불가
      * - 마감 후라도 결과 등록 전이면 작성 가능하고, 위시 작성자 본인도 작성 가능
      * - 볼 수 없는 Followers 글: 작성 불가
@@ -476,7 +430,8 @@ class FirebaseFeedRepository(
         authorNickname: String,
         authorProfileUrl: String = "",
         content: String,
-        voteChoice: String = ""
+        voteChoice: String = "",
+        commentRewardPoints: Int = 10
     ): Result<String> {
         return try {
             val trimmed = content.trim()
@@ -485,10 +440,14 @@ class FirebaseFeedRepository(
             val wishRef = wishesCollection.document(wishId)
             val commentRef = wishRef.collection("comments").document()
             val authorRef = usersCollection.document(authorId)
+            val commentRewardRef = authorRef.collection("commentRewards").document(wishId)
+            // 트랜잭션 안에서는 쿼리를 실행할 수 없으므로 기존 댓글 여부는 미리 조회한다.
+            val hasEarlierComment = hasCommentBy(wishRef, authorId)
 
             db.runTransaction { transaction ->
                 val wishSnap = transaction.get(wishRef)
                 val authorSnap = transaction.get(authorRef)
+                val commentRewardSnap = transaction.get(commentRewardRef)
                 val wish = wishSnap.toWishDtoOrNull()
                     ?: throw IllegalStateException("Wish not found.")
 
@@ -501,6 +460,7 @@ class FirebaseFeedRepository(
                     throw IllegalStateException(ERROR_COMMENT_RESULT_POSTED)
                 }
 
+                val now = System.currentTimeMillis()
                 val commentDto = CommentDto(
                     commentId = commentRef.id,
                     wishId = wishId,
@@ -509,7 +469,7 @@ class FirebaseFeedRepository(
                     authorProfileUrl = authorProfileUrl,
                     voteChoice = voteChoice.trim().uppercase(),
                     content = trimmed,
-                    createdAt = System.currentTimeMillis()
+                    createdAt = now
                 )
                 transaction.set(commentRef, commentDto)
                 // Reset the AI summary cache: createdAt is device time, so it cannot be trusted to be newer.
@@ -517,6 +477,18 @@ class FirebaseFeedRepository(
                     wishRef,
                     mapOf("commentCount" to FieldValue.increment(1), "aiSummaryUpdatedAt" to 0L)
                 )
+
+                val commentPoints = commentPointsFor(
+                    wishAuthorId = wish.authorId,
+                    commenterId = authorId,
+                    alreadyRewarded = hasEarlierComment || commentRewardSnap.exists(),
+                    commentRewardPoints = commentRewardPoints
+                )
+                // Record the used reward even when nothing was paid (an older comment exists, or own wish).
+                if (!commentRewardSnap.exists()) {
+                    transaction.set(commentRewardRef, commentRewardRecord(wishId, now))
+                }
+                transaction.awardPoints(authorRef, commentPoints, REASON_COMMENTED)
             }.await()
 
             Result.success(commentRef.id)
@@ -579,10 +551,13 @@ class FirebaseFeedRepository(
         return try {
             val wishRef = wishesCollection.document(wishId)
             val commentRef = wishRef.collection("comments").document(commentId)
+            val commentRewardRef = usersCollection.document(authorId)
+                .collection("commentRewards").document(wishId)
 
             val snapshot = db.runTransaction { transaction ->
                 val wishSnap = transaction.get(wishRef)
                 val commentSnap = transaction.get(commentRef)
+                val commentRewardSnap = transaction.get(commentRewardRef)
                 val existing = commentSnap.toObject(CommentDto::class.java)
                     ?: throw IllegalStateException("Comment not found.")
 
@@ -603,6 +578,11 @@ class FirebaseFeedRepository(
                         mapOf("commentCount" to nextCount, "aiSummaryUpdatedAt" to 0L)
                     )
                 }
+                // Comments written before commentRewards existed have no record yet. Keep one so that
+                // deleting every comment and writing again does not earn the first-comment reward twice.
+                if (!commentRewardSnap.exists()) {
+                    transaction.set(commentRewardRef, commentRewardRecord(wishId, System.currentTimeMillis()))
+                }
 
                 DeletedCommentSnapshot(
                     wishId = wishId,
@@ -617,7 +597,7 @@ class FirebaseFeedRepository(
         }
     }
 
-    // 9-B. 삭제 직후 Undo — 본인 댓글만, 이미 복구된 경우 중복 증가 없이 무시. 구매 결과 등록 후에는 불가
+    // 9-B. 삭제 직후 Undo — 본인 댓글만, 이미 복구된 경우 중복 증가 없이 무시. 구매 결과 등록 후에는 불가. 포인트는 적립하지 않는다
     suspend fun restoreComment(
         snapshot: DeletedCommentSnapshot,
         requesterId: String
@@ -859,6 +839,22 @@ class FirebaseFeedRepository(
         }
     }
 
+    /** Adds points and the matching pointHistory entry in the same transaction. No-op for 0. */
+    private fun Transaction.awardPoints(userRef: DocumentReference, amount: Int, reason: String) {
+        if (amount <= 0) return
+        val historyRef = userRef.collection("pointHistory").document()
+        update(userRef, "points", FieldValue.increment(amount.toLong()))
+        set(historyRef, PointHistoryDto(historyId = historyRef.id, amount = amount, reason = reason))
+    }
+
+    /** Comments written before commentRewards existed also count as already rewarded. */
+    private suspend fun hasCommentBy(wishRef: DocumentReference, userId: String): Boolean =
+        !wishRef.collection("comments").whereEqualTo("authorId", userId).limit(1).get().await().isEmpty
+
+    /** Marks the first-comment reward for this wish as used, whether or not points were paid. */
+    private fun commentRewardRecord(wishId: String, now: Long): Map<String, Any> =
+        mapOf("wishId" to wishId, "usedAt" to now)
+
     private suspend fun fetchFollowingIds(userId: String): Set<String> =
         usersCollection.document(userId).get().await()
             .toObject(UserDto::class.java)
@@ -994,6 +990,9 @@ class FirebaseFeedRepository(
         const val WHERE_IN_LIMIT = 30
         const val DEFAULT_NICKNAME = "Anonymous"
         const val CLOCK_TICK_MILLIS = 60_000L
+
+        const val REASON_VOTED = "Voted"
+        const val REASON_COMMENTED = "Commented"
 
         const val ERROR_NOT_AN_IMAGE = "Please choose an image file."
         const val ERROR_FOLLOWERS_ONLY = "This wish is only visible to followers."

@@ -5,7 +5,7 @@ import com.google.firebase.firestore.PropertyName
 data class PointHistoryDto(
     val historyId: String = "",
     val amount: Int = 0, // Positive for rewards (+10, +20), negative for deductions (-30)
-    val reason: String = "", // e.g. "Voted", "Voted and commented", "Wish posted"
+    val reason: String = "", // e.g. "Voted", "Commented", "Wish posted"
     val createdAt: Long = System.currentTimeMillis()
 )
 

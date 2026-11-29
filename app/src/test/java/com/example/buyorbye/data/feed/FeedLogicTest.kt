@@ -60,18 +60,42 @@ class FeedLogicTest {
     // --- Points: only the first vote is rewarded ---
 
     @Test
-    fun `first vote earns reward and comment bonus`() {
+    fun `first vote earns the vote reward`() {
         val first = computeVoteDelta(null, VoteChoice.Buy)
-        assertEquals(10, votePointsFor(first, hasComment = false, voteRewardPoints = 10, commentBonusPoints = 10))
-        assertEquals(20, votePointsFor(first, hasComment = true, voteRewardPoints = 10, commentBonusPoints = 10))
+        assertEquals(10, votePointsFor(first, voteRewardPoints = 10))
     }
 
     @Test
     fun `switching or repeating a vote earns nothing`() {
         val switch = computeVoteDelta(VoteChoice.Buy, VoteChoice.Bye)
         val same = computeVoteDelta(VoteChoice.Bye, VoteChoice.Bye)
-        assertEquals(0, votePointsFor(switch, hasComment = true, voteRewardPoints = 10, commentBonusPoints = 10))
-        assertEquals(0, votePointsFor(same, hasComment = false, voteRewardPoints = 10, commentBonusPoints = 10))
+        assertEquals(0, votePointsFor(switch, voteRewardPoints = 10))
+        assertEquals(0, votePointsFor(same, voteRewardPoints = 10))
+    }
+
+    // --- Comment points ---
+
+    @Test
+    fun `first comment on another user's wish earns the comment reward`() {
+        assertEquals(10, commentPointsFor("user-a", "user-b", alreadyRewarded = false, commentRewardPoints = 10))
+    }
+
+    @Test
+    fun `later or rewritten comments earn nothing`() {
+        assertEquals(0, commentPointsFor("user-a", "user-b", alreadyRewarded = true, commentRewardPoints = 10))
+    }
+
+    @Test
+    fun `commenting on your own wish earns nothing`() {
+        assertEquals(0, commentPointsFor("user-a", "user-a", alreadyRewarded = false, commentRewardPoints = 10))
+    }
+
+    @Test
+    fun `vote and comment rewards add up in either order`() {
+        val first = computeVoteDelta(null, VoteChoice.Bye)
+        val total = votePointsFor(first, voteRewardPoints = 10) +
+            commentPointsFor("user-a", "user-b", alreadyRewarded = false, commentRewardPoints = 10)
+        assertEquals(20, total)
     }
 
     // --- Own wish ---

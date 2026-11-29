@@ -95,6 +95,13 @@ service cloud.firestore {
         allow read, write: if isUser(uid);
       }
 
+      // Wishes where this user's first-comment reward is used up (written on comment add and delete).
+      // Never deleted, so deleting and rewriting a comment does not earn points again.
+      match /commentRewards/{wishId} {
+        allow read, create: if isUser(uid);
+        allow update, delete: if false;
+      }
+
       match /hiddenWishes/{wishId} {
         allow read, write: if isUser(uid);
       }

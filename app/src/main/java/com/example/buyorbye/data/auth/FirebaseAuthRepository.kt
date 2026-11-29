@@ -1,10 +1,11 @@
 package com.example.buyorbye.data.auth
 
 import android.net.Uri
-import android.webkit.MimeTypeMap
 import com.example.buyorbye.data.model.NicknameDto
 import com.example.buyorbye.data.model.PointHistoryDto
 import com.example.buyorbye.data.model.UserDto
+import com.example.buyorbye.data.storage.imageFileExtensionFor
+import com.example.buyorbye.data.storage.imageMimeTypeOf
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
@@ -319,18 +320,12 @@ class FirebaseAuthRepository(
     }
 
     /** The real MIME type of the picked file (JPEG, PNG, WebP, HEIC, ...). Non-images are rejected. */
-    private fun imageTypeOf(uri: Uri): String {
-        val type = runCatching { storage.app.applicationContext.contentResolver.getType(uri) }.getOrNull()
-            ?: MimeTypeMap.getFileExtensionFromUrl(uri.toString())
-                ?.takeIf { it.isNotBlank() }
-                ?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.lowercase()) }
-        return type?.lowercase()?.takeIf { it.startsWith("image/") }
+    private fun imageTypeOf(uri: Uri): String =
+        imageMimeTypeOf(storage.app.applicationContext.contentResolver, uri)
             ?: throw IllegalArgumentException(ERROR_NOT_AN_IMAGE)
-    }
 
     private fun newProfileImageRef(uid: String, imageType: String): StorageReference {
-        val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(imageType) ?: "img"
-        return storage.reference.child("profile_images/$uid/${UUID.randomUUID()}.$extension")
+        return storage.reference.child("profile_images/$uid/${UUID.randomUUID()}.${imageFileExtensionFor(imageType)}")
     }
 
     private suspend fun uploadProfileImageOrThrow(ref: StorageReference, imageUri: Uri, imageType: String): String {

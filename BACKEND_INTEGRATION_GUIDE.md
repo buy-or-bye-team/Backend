@@ -74,7 +74,8 @@ git show 06897b8:app/google-services.json > app/google-services.json
 - **업로드/수정**: 경로의 `{userId}`가 로그인 사용자 UID와 같아야 함.
 - **파일 조건**: `image/*` 타입 + **5MB 미만**. 초과 시 `StorageException`(권한 거부)으로 실패합니다.
   → 업로드 전에 **리사이즈/압축(JPEG)** 을 권장합니다.
-- `uploadWishImage`는 사진의 원본 형식(JPEG·PNG·WebP 등)을 그대로 유지해 업로드합니다. 이미지가 아닌 파일은 `Please choose an image file.`로 실패합니다.
+- 위시 사진(`uploadWishImage`)과 프로필 사진(`signUpWithEmail` · `updateProfileImage`) 모두 원본 형식(JPEG·PNG·WebP 등)을 그대로 유지해 업로드합니다. 확장자와 Content-Type도 원본을 따릅니다.
+  - 이미지가 아닌 파일은 업로드 전에 실패합니다: 위시 `Please choose an image file.` / 프로필 `Please choose an image file for your profile photo.`
 
 ### 1-3. 인증 필수
 
@@ -534,7 +535,7 @@ wishes/{wishId}                    WishDto                                 # 작
 reports/{reportId}                 { reporterId, targetType, targetId, wishId, reportedUserId, reason, status: "PENDING", createdAt }  # 생성만
 
 Storage
-wish_images/{uid}/{uuid}.jpg       # 로그인 read, 본인 write, image/* < 5MB
+wish_images/{uid}/{uuid}.{ext}     # 로그인 read, 본인 write, image/* < 5MB
 profile_images/{uid}/{uuid}.{ext}  # 로그인 read, 본인 write, image/* < 5MB
 ```
 

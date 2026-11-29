@@ -146,7 +146,7 @@ class FirebaseFeedRepository(
      * 3-B. 홈 피드 실시간 조회 (FeedSortOption 6종 정렬 적용)
      * - Following 탭: 내가 팔로우한 사람의 글 (공개 범위 무관, 내 글 제외)
      * - All 탭: 내가 볼 수 있는 모든 글 (Everyone 글 + 팔로우한 사람의 Followers 글 + 내 글)
-     * - 두 탭 모두 마감됐거나 구매 결과가 등록된 글, 숨긴 글은 제외한다.
+     * - 두 탭 모두 마감됐거나 구매 결과가 등록된 글, 숨긴 글, 신고한 유저의 글은 제외한다.
      * - 마감 시각이 지난 글이 1분 안에 빠지도록 주기적으로 다시 계산한다.
      */
     fun observeWishFeed(
@@ -161,10 +161,13 @@ class FirebaseFeedRepository(
         } else {
             flowOf(emptyList())
         }
-        val hiddenIdsFlow: Flow<Set<String>> = if (!currentUserId.isNullOrBlank()) {
-            observeHiddenWishIds(currentUserId)
+        val excludedFlow: Flow<Pair<Set<String>, Set<String>>> = if (!currentUserId.isNullOrBlank()) {
+            combine(
+                observeIdSet(currentUserId, "hiddenWishes"),
+                observeIdSet(currentUserId, "reportedUsers")
+            ) { hiddenIds, reportedUserIds -> hiddenIds to reportedUserIds }
         } else {
-            flowOf(emptySet())
+            flowOf(emptySet<String>() to emptySet())
         }
         val followingIdsFlow: Flow<Set<String>> = if (!currentUserId.isNullOrBlank()) {
             observeFollowingIds(currentUserId)
@@ -175,15 +178,16 @@ class FirebaseFeedRepository(
         return combine(
             wishesFlow,
             userVotesFlow,
-            hiddenIdsFlow,
+            excludedFlow,
             followingIdsFlow,
             clockFlow()
-        ) { wishDtos, voteItems, hiddenIds, followingIds, nowMillis ->
+        ) { wishDtos, voteItems, (hiddenIds, reportedUserIds), followingIds, nowMillis ->
             val votesMap = voteItems.associate { it.wishId to it.choice }
 
             val mapped = wishDtos
                 .asSequence()
                 .filter { it.wishId !in hiddenIds }
+                .filter { !isByReportedAuthor(it.authorId, currentUserId, reportedUserIds) }
                 .filter { dto ->
                     isShownInHomeFeed(
                         tab = tab,
@@ -687,8 +691,11 @@ class FirebaseFeedRepository(
             val dtosById = fetchWishesByIds(orderedIds)
             val votes = fetchUserVotes(userId)
             val followingIds = fetchFollowingIds(userId)
+            val reportedUserIds = fetchReportedUserIds(userId)
             val wishes = orderedIds.mapNotNull { id ->
-                dtosById[id]?.toWishFor(userId, followingIds, votes[id])
+                dtosById[id]
+                    ?.takeUnless { isByReportedAuthor(it.authorId, userId, reportedUserIds) }
+                    ?.toWishFor(userId, followingIds, votes[id])
             }
             Result.success(wishes)
         } catch (e: Exception) {
@@ -737,12 +744,19 @@ class FirebaseFeedRepository(
     /**
      * 13. 특정 유저 프로필용 위시 목록 + 구매 후기 목록 (최신순).
      * 친구 공개 글은 본인 또는 해당 유저를 팔로우 중인 viewer에게만 노출한다 (피드와 동일 규칙).
+     * viewer가 신고한 유저의 프로필이면 위시·후기 모두 빈 목록이다.
      */
     suspend fun getUserWishesAndReviews(
         userId: String,
         viewerId: String?
     ): Result<UserWishesAndReviews> {
         return try {
+            if (!viewerId.isNullOrBlank() &&
+                isByReportedAuthor(userId, viewerId, fetchReportedUserIds(viewerId))
+            ) {
+                return Result.success(UserWishesAndReviews(wishes = emptyList(), reviews = emptyList()))
+            }
+
             val wishSnapshot = wishesCollection
                 .whereEqualTo("authorId", userId)
                 .get()
@@ -803,7 +817,9 @@ class FirebaseFeedRepository(
                 )
             }
 
+            val reportedUserIds = fetchReportedUserIds(userId)
             val dtosById = fetchWishesByIds(records.map { it.wishId })
+                .filterValues { !isByReportedAuthor(it.authorId, userId, reportedUserIds) }
             val followingIds = fetchFollowingIds(userId)
             val wishes = latestVotesFirst(records, dtosById.keys).mapNotNull { record ->
                 dtosById[record.wishId]?.toWishFor(userId, followingIds, record.choice)
@@ -827,8 +843,10 @@ class FirebaseFeedRepository(
                 .await()
             val votes = fetchUserVotes(userId)
             val followingIds = fetchFollowingIds(userId)
+            val reportedUserIds = fetchReportedUserIds(userId)
             val wishes = snapshot.documents
                 .mapNotNull { it.toWishDtoOrNull() }
+                .filter { !isByReportedAuthor(it.authorId, userId, reportedUserIds) }
                 .sortedWith(compareByDescending<WishDto> { it.createdAt }.thenBy { it.wishId })
                 .map { it.toWishFor(userId, followingIds, votes[it.wishId]) }
             Result.success(wishes)
@@ -841,6 +859,10 @@ class FirebaseFeedRepository(
         usersCollection.document(userId).get().await()
             .toObject(UserDto::class.java)
             ?.followingIds?.toSet().orEmpty()
+
+    private suspend fun fetchReportedUserIds(userId: String): Set<String> =
+        usersCollection.document(userId).collection("reportedUsers").get().await()
+            .documents.map { it.id }.toSet()
 
     private fun WishDto.toWishFor(
         viewerId: String,
@@ -913,10 +935,11 @@ class FirebaseFeedRepository(
         awaitClose { listener.remove() }
     }
 
-    private fun observeHiddenWishIds(userId: String): Flow<Set<String>> = callbackFlow {
+    /** Document ids of users/{userId}/{subcollection} (hiddenWishes = wish ids, reportedUsers = user ids). */
+    private fun observeIdSet(userId: String, subcollection: String): Flow<Set<String>> = callbackFlow {
         val listener = usersCollection
             .document(userId)
-            .collection("hiddenWishes")
+            .collection(subcollection)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     trySend(emptySet())

@@ -295,8 +295,10 @@ class FirebaseSocialRepository(
 
     /**
      * 9. 게시글/댓글 신고 접수
-     * 게시글(WISH) 신고는 신고자 화면에서 그 위시를 자동으로 숨긴다 (hiddenWishes, Undo 가능).
-     * 댓글(COMMENT) 신고는 위시를 숨기지 않는다.
+     * 게시글(WISH) 신고는 그 위시 작성자를 users/{reporterId}/reportedUsers 에 기록해
+     * 신고자 화면에서 작성자의 모든 위시를 숨긴다 (피드·프로필·Liked·My votes).
+     * 신고는 Not interested(hiddenWishes)에 넣지 않으며 되돌릴 수 없다.
+     * 본인 위시는 신고할 수 없다. 댓글(COMMENT) 신고는 아무것도 숨기지 않는다.
      */
     suspend fun reportTarget(
         reporterId: String,
@@ -310,6 +312,17 @@ class FirebaseSocialRepository(
             require(trimmedReason.isNotEmpty()) { "Please enter a reason for the report." }
 
             val normalizedType = targetType.trim().uppercase()
+            val reportedWishId = if (normalizedType == "WISH") wishId.ifBlank { targetId } else ""
+            // A deleted wish has no author left to hide; the report itself is still recorded.
+            val reportedUserId = if (reportedWishId.isNotBlank()) {
+                wishesCollection.document(reportedWishId).get().await().getString("authorId").orEmpty()
+            } else {
+                ""
+            }
+            if (reportedUserId == reporterId) {
+                throw IllegalStateException("You cannot report your own wish.")
+            }
+
             val now = System.currentTimeMillis()
             val reportRef = reportsCollection.document()
             val batch = db.batch()
@@ -321,18 +334,18 @@ class FirebaseSocialRepository(
                     "targetType" to normalizedType,
                     "targetId" to targetId,
                     "wishId" to wishId,
+                    "reportedUserId" to reportedUserId,
                     "reason" to trimmedReason,
                     "status" to "PENDING",
                     "createdAt" to now
                 )
             )
 
-            val reportedWishId = if (normalizedType == "WISH") wishId.ifBlank { targetId } else ""
-            if (reportedWishId.isNotBlank()) {
-                val hiddenRef = usersCollection.document(reporterId)
-                    .collection("hiddenWishes")
-                    .document(reportedWishId)
-                batch.set(hiddenRef, mapOf("wishId" to reportedWishId, "hiddenAt" to now))
+            if (reportedUserId.isNotBlank()) {
+                val reportedUserRef = usersCollection.document(reporterId)
+                    .collection("reportedUsers")
+                    .document(reportedUserId)
+                batch.set(reportedUserRef, mapOf("userId" to reportedUserId, "reportedAt" to now))
             }
             batch.commit().await()
 

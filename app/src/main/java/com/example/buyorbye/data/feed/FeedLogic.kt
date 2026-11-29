@@ -97,7 +97,15 @@ fun canViewWish(
 }
 
 /**
- * Home feed rule for one wish (hidden wishes are filtered separately).
+ * Reporting a wish removes every wish by its author from the reporter's lists
+ * (home feed, the author's profile, Liked, My votes, Not interested).
+ * The viewer's own wishes and legacy wishes without an author are never filtered.
+ */
+fun isByReportedAuthor(authorId: String, viewerId: String?, reportedUserIds: Set<String>): Boolean =
+    authorId.isNotBlank() && authorId != viewerId && authorId in reportedUserIds
+
+/**
+ * Home feed rule for one wish (hidden wishes and reported authors are filtered separately).
  * - Only open wishes appear: closed or result-posted wishes stay on profiles and My page lists.
  * - Following: wishes by users the viewer follows, any visibility, never the viewer's own.
  * - All: every wish the viewer can see, including their own.

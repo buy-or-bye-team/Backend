@@ -29,9 +29,9 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 
 | 계정 | 역할 | 초기 포인트 |
 |---|---|---|
-| **A** | 위시 작성자 | 가입 직후 100P |
-| **B** | 투표자 (A를 팔로우) | 100P |
-| **C** | 투표자 (팔로우 없음) | 100P |
+| **A** | 위시 작성자 | 가입 직후 200P |
+| **B** | 투표자 (A를 팔로우) | 200P |
+| **C** | 투표자 (팔로우 없음) | 200P |
 
 > 이 문서의 "마감"은 `deadlineMillis`가 지난 상태, "결과 확정"은 `status`가 `BOUGHT`/`NOT_BOUGHT`인 상태입니다. 두 경우 모두 "닫힌 위시"로 부릅니다.
 
@@ -46,13 +46,13 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 
 | ID | 시나리오 | 사전 조건 | 실행 절차 | 기대 결과 (반환값 / UI) | 기대 DB 상태 · 포인트 | 결과 |
 |---|---|---|---|---|---|---|
-| AUTH-01 | 이메일 회원가입 성공 | `mina` 미사용 | 로그아웃 상태에서 `checkNickname("mina")` → `signUpWithEmail(email, pw, "mina")` | `checkNickname` = `true`, 가입 `Result.success(UserDto)` | `nicknames/mina` = `{uid: A, nickname: "mina"}` · `users/A.points = 100` · `pointHistory` +100 `Sign-up welcome bonus` | |
+| AUTH-01 | 이메일 회원가입 성공 | `mina` 미사용 | 로그아웃 상태에서 `checkNickname("mina")` → `signUpWithEmail(email, pw, "mina")` | `checkNickname` = `true`, 가입 `Result.success(UserDto)` | `nicknames/mina` = `{uid: A, nickname: "mina"}` · `users/A.points = 200` · `pointHistory` +200 `Sign-up welcome bonus` | |
 | AUTH-02 | 대소문자 무시 중복 | AUTH-01 완료 | 로그아웃 상태에서 `checkNickname("MINA")`, `checkNickname(" Mina ")` | 둘 다 **`false`** (사용 불가) | 변화 없음 | |
 | AUTH-03 | 중복 닉네임으로 가입 시도 | `mina` 예약됨 | `signUpWithEmail(새 이메일, pw, "Mina")` | `Result.failure` `This nickname is already taken.` | **Authentication에 새 계정이 남지 않음** · `users` 문서 생성 안 됨 | |
 | AUTH-04 | 확인 후 선점 경쟁 | 두 단말 | 단말1·2 모두 `checkNickname("joon")` = true → 단말1 가입 → 단말2 가입 | 단말2 `This nickname is already taken.` | 단말2용 Auth 계정 자동 삭제 · `nicknames/joon.uid` = 단말1 | |
 | AUTH-05 | 닉네임 형식 오류 | – | `checkNickname("a")`, `("abcdefghijk")`, `("a/b")`, `("__ab__")`, `("  ")` | 각각 `Nickname must be 2-10 characters.` ×2, `Nickname cannot contain '/' or be a reserved name.` ×2, `Nickname is required.` | 변화 없음 | |
 | AUTH-06 | 로그인 | AUTH-01 | `signInWithEmail(email, pw)` / 잘못된 비번 | 성공 시 `UserDto` / 실패 시 Firebase 오류 메시지 | – | |
-| AUTH-07 | Google 첫 로그인 닉네임 자동 배정 | 표시 이름 "Mina Kim", `minakim` 미사용 | `signInWithGoogle(idToken)` | `UserDto.nickname = "MinaKim"` | `nicknames/minakim` 생성 · 100P + `Sign-up welcome bonus` | |
+| AUTH-07 | Google 첫 로그인 닉네임 자동 배정 | 표시 이름 "Mina Kim", `minakim` 미사용 | `signInWithGoogle(idToken)` | `UserDto.nickname = "MinaKim"` | `nicknames/minakim` 생성 · 200P + `Sign-up welcome bonus` | |
 | AUTH-08 | Google 자동 배정 충돌 | `minakim` 이미 예약 | 다른 Google 계정(표시 이름 "Mina Kim")으로 첫 로그인 | 닉네임 = `MinaK_xxxx` (uid 앞 4자) | 해당 key로 `nicknames` 생성 | |
 | AUTH-09 | 닉네임 변경 | A 로그인, `theo` 미사용 | `updateNickname("theo")` | `Result.success("theo")` | `nicknames/theo` 생성 · `nicknames/mina` **삭제** · `users/A.nickname = "theo"` | |
 | AUTH-10 | 대소문자만 변경 | A 닉네임 `theo` | `updateNickname("Theo")` | 성공 | `nicknames/theo` 유지 · `users/A.nickname = "Theo"` | |
@@ -101,7 +101,7 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 
 | ID | 시나리오 | 사전 조건 | 실행 절차 | 기대 결과 | 기대 DB 상태 · 포인트 | 결과 |
 |---|---|---|---|---|---|---|
-| WISH-01 | 위시 작성 (30P 차감) | A 100P | 이미지 2장 업로드 → `createWishWithPointDeduction(dto)` | 새 `wishId` 반환 | `wishes/{id}` 생성 (`imageUrls` 2개, `imageUrl` = 첫 장, `currencyCode = USD`, `status = VOTING`) · A **-30P** · `Wish posted ({title})` | |
+| WISH-01 | 위시 작성 (30P 차감) | A 200P | 이미지 2장 업로드 → `createWishWithPointDeduction(dto)` | 새 `wishId` 반환 | `wishes/{id}` 생성 (`imageUrls` 2개, `imageUrl` = 첫 장, `currencyCode = USD`, `status = VOTING`) · A **-30P** · `Wish posted ({title})` | |
 | WISH-02 | 포인트 부족 | A 20P | 위시 작성 | `Not enough points. (Balance: 20P, required: 30P)` | 위시·내역 생성 안 됨, 포인트 그대로 | |
 | WISH-03 | 위시 삭제 권한 | W1 작성자 A | B가 `deleteWish(W1, B)` / A가 `deleteWish(W1, A)` | B: `You can only delete your own wishes.` / A: 성공 | A 시도 후 `wishes/W1` 삭제 | |
 | VOTE-01 | 최초 투표 | B 미투표, W1 마감 전 | `voteWish(W1, B, Buy)` | `Result.success(10)` | `W1.buyCount` +1 · `wishes/W1/votes/B` `{choice: BUY, updatedAt: 0}` · `users/B/userVotes/W1` · B **+10P** `Voted` · `users/A/alerts` 에 **VOTE** 알림 (`@{B} voted Buy on your wish`) | |
@@ -224,9 +224,13 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 | HIDE-03 | 숨김 해제 | HIDE-01 | `unhideWish(B, W2)` | 피드에 W2 다시 노출 | 문서 삭제 | |
 | HIDE-04 | 숨김은 본인에게만 | HIDE-01 | C 피드 확인 | W2 노출 | – | |
 | RPT-01 | 신고 접수 | – | `reportTarget(B, "comment", commentId, W1, "Spam")` | `reportId` 반환 · W1은 숨겨지지 않음 | `reports/{id}` `{targetType: "COMMENT", status: "PENDING", reporterId: B}` | |
-| RPT-01b | 게시글 신고 시 자동 숨김 | B 피드에 W2 노출 | `reportTarget(B, "WISH", W2, W2, "Spam")` | B 피드에서 W2 즉시 사라짐 · `getHiddenWishes(B)`에 W2 | `reports/{id}` + `users/B/hiddenWishes/W2` | |
+| RPT-01b | 게시글 신고 시 작성자 글 전체 숨김 | B 피드에 A의 W1·W2 노출 | `reportTarget(B, "WISH", W2, W2, "Spam")` | B 피드에서 A의 위시 **모두** 즉시 사라짐 · `getHiddenWishes(B)`에 W2 **없음** | `reports/{id}` (`reportedUserId: A`) + `users/B/reportedUsers/A {userId, reportedAt}` · `users/B/hiddenWishes/W2` 생성 안 됨 | |
+| RPT-01c | 신고한 작성자는 다른 목록에서도 제외 | RPT-01b, B가 A의 위시에 투표·좋아요·Not interested | `getUserWishesAndReviews(A, B)` / `getMyVotedWishes(B)` / `getLikedWishes(B)` / `getHiddenWishes(B)` | 프로필 위시·후기 빈 목록 · 나머지 목록에서 A의 위시 제외 | – | |
+| RPT-01d | 신고는 신고자에게만 적용 | RPT-01b | C 피드 / A 본인 피드 확인 | A의 위시 그대로 노출 | – | |
+| RPT-01e | 본인 위시 신고 불가 | – | `reportTarget(A, "WISH", W1, W1, "Spam")` | `You cannot report your own wish.` | 생성 안 됨 | |
 | RPT-02 | 빈 사유 | – | `reason = "  "` | `Please enter a reason for the report.` | 생성 안 됨 | |
 | RPT-03 | 규칙: 신고 열람/위장 차단 | – | `reports` 조회 / `reporterId = C`로 생성 | `PERMISSION_DENIED` | – | |
+| RPT-04 | 규칙: 신고 기록 보호 | RPT-01b | C가 `users/B/reportedUsers` 조회 / B가 `users/B/reportedUsers/A` 삭제 | `PERMISSION_DENIED` | 변화 없음 | |
 | FOL-01 | 팔로우 토글 | B → A 미팔로우 | `toggleFollow(B, A)` 두 번 | `true` → `false` | `users/B.followingIds`, `users/A.followerIds` 동시 추가/제거 | |
 | FOL-02 | 자기 자신 | – | `toggleFollow(B, B)` | `You cannot follow yourself.` | 변화 없음 | |
 | FOL-03 | 규칙: 타인 문서 변조 차단 | B 로그인 | `users/A.points`를 직접 수정 | `PERMISSION_DENIED` (`followerIds`만 허용) | – | |

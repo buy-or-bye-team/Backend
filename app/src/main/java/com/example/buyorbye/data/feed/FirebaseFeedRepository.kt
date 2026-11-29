@@ -16,6 +16,8 @@ import com.example.buyorbye.data.model.toPurchaseReviewOrNull
 import com.example.buyorbye.data.model.toVoteChoiceOrNull
 import com.example.buyorbye.data.model.toWish
 import com.example.buyorbye.data.model.toWishCommentOrNull
+import com.example.buyorbye.data.storage.imageFileExtensionFor
+import com.example.buyorbye.data.storage.imageMimeTypeOf
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
@@ -47,13 +49,15 @@ class FirebaseFeedRepository(
         val choice: VoteChoice
     )
 
-    // 1. 위시리스트 상품 이미지 Storage 업로드 후 다운로드 URL 반환
+    // 1. 위시리스트 상품 이미지 Storage 업로드 후 다운로드 URL 반환 (JPEG·PNG·WebP 등 원본 형식 유지)
     suspend fun uploadWishImage(userId: String, imageUri: Uri): Result<String> {
         return try {
-            val fileName = "wish_images/$userId/${UUID.randomUUID()}.jpg"
+            val imageType = imageMimeTypeOf(storage.app.applicationContext.contentResolver, imageUri)
+                ?: throw IllegalArgumentException(ERROR_NOT_AN_IMAGE)
+            val fileName = "wish_images/$userId/${UUID.randomUUID()}.${imageFileExtensionFor(imageType)}"
             val ref = storage.reference.child(fileName)
             // storage.rules accepts only image/* content types, so set it explicitly.
-            val metadata = StorageMetadata.Builder().setContentType("image/jpeg").build()
+            val metadata = StorageMetadata.Builder().setContentType(imageType).build()
             ref.putFile(imageUri, metadata).await()
             val downloadUrl = ref.downloadUrl.await().toString()
             Result.success(downloadUrl)
@@ -991,6 +995,7 @@ class FirebaseFeedRepository(
         const val DEFAULT_NICKNAME = "Anonymous"
         const val CLOCK_TICK_MILLIS = 60_000L
 
+        const val ERROR_NOT_AN_IMAGE = "Please choose an image file."
         const val ERROR_FOLLOWERS_ONLY = "This wish is only visible to followers."
         const val ERROR_VOTE_RESULT_POSTED = "Voting is closed because the result has been posted."
         const val ERROR_COMMENT_RESULT_POSTED = "Comments are closed because the result has been posted."

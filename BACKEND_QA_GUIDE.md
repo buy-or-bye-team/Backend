@@ -222,6 +222,8 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 | ID | 시나리오 | 사전 조건 | 실행 절차 | 기대 결과 | 기대 DB / Storage 상태 | 결과 |
 |---|---|---|---|---|---|---|
 | IMG-01 | 위시 이미지 업로드 | A 로그인, 2MB JPEG | `uploadWishImage(A, uri)` | 다운로드 URL 반환 | Storage `wish_images/A/{uuid}.jpg`, contentType `image/jpeg` | |
+| IMG-01b | PNG/WebP 위시 이미지 | A 로그인, PNG 또는 WebP | `uploadWishImage(A, uri)` | 다운로드 URL 반환 · 피드·상세에서 정상 표시 | `wish_images/A/{uuid}.png` (또는 `.webp`), contentType이 원본과 같음 | |
+| IMG-01c | 이미지가 아닌 파일 | A 로그인, PDF 등 | `uploadWishImage(A, uri)` | `Please choose an image file.` | 파일 생성 안 됨 | |
 | IMG-02 | 5MB 이상 차단 | 6MB 이미지 | 업로드 | `StorageException` (권한 거부) | 파일 생성 안 됨 | |
 | IMG-03 | 타인 경로 업로드 차단 | A 로그인 | `uploadWishImage(B, uri)` | `StorageException` (권한 거부) | 파일 생성 안 됨 | |
 | IMG-04 | 비로그인 읽기/쓰기 차단 | 로그아웃 | Storage SDK로 `wish_images/...` 읽기·쓰기 | 권한 거부 | – | |

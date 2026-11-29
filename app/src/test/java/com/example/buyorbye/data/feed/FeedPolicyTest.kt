@@ -98,4 +98,19 @@ class FeedPolicyTest {
         assertTrue(shouldReceiveResultAlert(WishVisibility.Followers, author, viewer, setOf(viewer)))
         assertFalse(shouldReceiveResultAlert(WishVisibility.Followers, author, viewer, emptySet()))
     }
+
+    // --- Reported authors ---
+
+    @Test
+    fun `wishes by a reported author are hidden from the reporter only`() {
+        assertTrue(isByReportedAuthor(author, viewer, setOf(author)))
+        assertFalse(isByReportedAuthor(author, "someone-else", emptySet()))
+        assertFalse(isByReportedAuthor("other-author", viewer, setOf(author)))
+    }
+
+    @Test
+    fun `own wishes and legacy wishes without an author are never hidden by reports`() {
+        assertFalse(isByReportedAuthor(viewer, viewer, setOf(viewer)))
+        assertFalse(isByReportedAuthor("", viewer, setOf("")))
+    }
 }

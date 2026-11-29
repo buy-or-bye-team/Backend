@@ -34,7 +34,7 @@ class FirebaseAuthRepository(
 
     /**
      * 1. 이메일 & 비밀번호 회원가입
-     * users/{uid} + 가입 축하 포인트(100P) 내역 + nicknames/{key} 예약을 하나의 트랜잭션으로 생성한다.
+     * users/{uid} + 가입 축하 포인트(200P) 내역 + nicknames/{key} 예약을 하나의 트랜잭션으로 생성한다.
      * profileImageUri가 있으면 Auth 계정 생성 직후 profile_images/{uid}/ 에 업로드하고 그 URL을 저장한다.
      * (Storage 규칙상 로그인 후에만 업로드할 수 있어 가입 과정 안에서 처리한다.)
      * 사진 업로드 실패 · 닉네임 선점 등으로 실패하면 방금 만든 Auth 계정과 업로드한 사진을 삭제해 롤백한다.
@@ -344,7 +344,7 @@ class FirebaseAuthRepository(
     }
 
     private companion object {
-        const val WELCOME_POINTS = 100
+        const val WELCOME_POINTS = 200
         const val ERROR_PROFILE_UPLOAD = "Could not upload the profile photo. Please try again."
     }
 }

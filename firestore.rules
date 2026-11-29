@@ -99,6 +99,16 @@ service cloud.firestore {
         allow read, write: if isUser(uid);
       }
 
+      // Authors of wishes this user reported; their wishes are hidden from this user.
+      // Written by reportTarget together with the report. Reports cannot be undone.
+      match /reportedUsers/{reportedUid} {
+        allow read: if isUser(uid);
+        allow create, update: if isUser(uid)
+          && reportedUid != uid
+          && request.resource.data.userId == reportedUid;
+        allow delete: if false;
+      }
+
       match /alerts/{alertId} {
         allow read, delete: if isUser(uid);
         // VOTE alerts are written by the voter, RESULT alerts by the wish author.

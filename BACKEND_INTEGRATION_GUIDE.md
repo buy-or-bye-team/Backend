@@ -26,7 +26,7 @@
 - 마감은 **투표 종료 시점**입니다. 마감 후에는 투표만 막히고, 결과 확정 전이라면 댓글 작성·수정·삭제·Undo는 모두 할 수 있습니다.
 - 마감 판정은 Firestore 규칙에서 **서버 시각(`request.time`)**으로도 검사합니다(P1).
 - RESULT 알림은 결과 등록 시점에 그 위시를 볼 수 있는 투표자에게만 보냅니다.
-- 게시글(WISH) 신고 시 신고자의 화면에서 그 위시를 자동으로 숨깁니다(P10).
+- 🆕 게시글(WISH) 신고 시 신고자의 화면에서 **그 작성자의 위시를 모두** 숨깁니다(피드·프로필·Liked·My votes·Not interested). 신고한 위시는 더 이상 Not interested 목록에 들어가지 않으며, 신고는 되돌릴 수 없습니다. 본인 위시는 신고할 수 없습니다(`You cannot report your own wish.`).
 - 🆕 ENDING 알림(`Your wish ends in 1 hour`)을 예약 Cloud Function `sendEndingAlerts`가 10분마다 생성합니다(P4). 알림 문서 구조는 기존 `AlertDto`와 같습니다.
 
 ---
@@ -311,7 +311,7 @@ fun observeAlerts(userId: String): Flow<List<AlertDto>>                         
 suspend fun markAlertAsRead(userId: String, alertId: String): Result<Unit>
 suspend fun hideWish(userId: String, wishId: String): Result<Unit>
 suspend fun unhideWish(userId: String, wishId: String): Result<Unit>
-✏️ suspend fun reportTarget(reporterId: String, targetType: String, targetId: String, wishId: String = "", reason: String): Result<String> // WISH 신고 시 자동 숨김
+✏️ suspend fun reportTarget(reporterId: String, targetType: String, targetId: String, wishId: String = "", reason: String): Result<String> // WISH 신고 시 작성자의 모든 위시 숨김
 ```
 
 ---
@@ -477,7 +477,7 @@ fun onCommentUndoDelete() = viewModelScope.launch {
 | NotInterestedScreen | `getHiddenWishes(uid)` (최근 숨김순) / 해제 `unhideWish(uid, wishId)` |
 | 카드 메뉴 "Not interested" | `hideWish(uid, wishId)` → 피드 Flow에서 자동 제외 |
 | UserProfileScreen | `getUserWishesAndReviews(userId = 대상, viewerId = uid)` |
-| 신고 | `reportTarget(uid, targetType = "WISH" | "COMMENT", targetId, wishId, reason)` → WISH 신고는 자동으로 `hiddenWishes`에 추가(피드에서 사라지고 Not interested에서 Undo 가능) |
+| 신고 | `reportTarget(uid, targetType = "WISH" | "COMMENT", targetId, wishId, reason)` → WISH 신고는 작성자를 `reportedUsers`에 기록 → 피드 Flow에서 그 작성자의 글이 즉시 사라지고, 프로필·Liked·My votes·Not interested 조회에서도 빠짐. Not interested에는 추가되지 않으며 Undo 없음. COMMENT 신고는 숨김 없음 |
 | Points | `observePointHistory(uid)` |
 | Friends | `toggleFollow(uid, targetId)`, `getUsersByIds(ids)` — 검색창은 팔로잉/팔로워 목록 안에서 닉네임을 로컬 필터링 (전체 유저 검색 API 없음) |
 
@@ -510,9 +510,9 @@ UI에 그대로 노출해도 되는 영문 메시지입니다. (현재 타입화
 | AI 요약 | `Could not summarize the comments. Please try again.` · `Please sign in to continue.` |
 | 댓글 | `Please enter a comment.` · `Please enter the updated comment.` · `Comment not found.` · `You can only edit your own comments.` · `You can only delete your own comments.` · `You can only restore your own comments.` · `Comments are closed because the result has been posted.` · `Comments can no longer be edited after the result is posted.` · `Comments can no longer be deleted after the result is posted.` · `Comments can no longer be restored after the result is posted.` |
 | 구매 확정 | `Final status must be BOUGHT or NOT_BOUGHT.` · `Only the author can post the purchase result.` |
-| 소셜 | `You cannot follow yourself.` · `Current user profile not found.` · `Target user profile not found.` · `Please enter a reason for the report.` |
+| 소셜 | `You cannot follow yourself.` · `Current user profile not found.` · `Target user profile not found.` · `Please enter a reason for the report.` · `You cannot report your own wish.` |
 
-포인트 내역 `reason` 값: `Sign-up welcome bonus`(+100) · `Wish posted ({title})`(-30) · `Voted`(+10) · `Voted and commented`(+20) · `Purchase review bonus`(+15)
+포인트 내역 `reason` 값: `Sign-up welcome bonus`(+200) · `Wish posted ({title})`(-30) · `Voted`(+10) · `Voted and commented`(+20) · `Purchase review bonus`(+15)
 
 ---
 
@@ -524,11 +524,12 @@ users/{uid}                        UserDto                                 # 로
   ├─ pointHistory/{id}             PointHistoryDto                         # 본인만
   ├─ userVotes/{wishId}            VoteDto                                 # 본인만
   ├─ hiddenWishes/{wishId}         { wishId, hiddenAt }                    # 본인만
+  ├─ reportedUsers/{authorUid}     { userId, reportedAt }                  # 본인만, 삭제 불가
   └─ alerts/{alertId}              AlertDto                                # 수신자만 read, isRead만 수정
 wishes/{wishId}                    WishDto                                 # 작성자 전체 수정, 타인은 카운터/좋아요만. AI 요약은 Cloud Function만 (클라이언트는 aiSummaryUpdatedAt = 0 무효화만)
   ├─ votes/{voterUid}              VoteDto                                 # 본인 투표만 작성, 위시 작성자 불가, 마감(서버 시각)·결과 확정 후 불가
   └─ comments/{commentId}          CommentDto                              # 본인 댓글만 작성/수정(content)/삭제 (모두 결과 확정 후 불가)
-reports/{reportId}                 { reporterId, targetType, targetId, wishId, reason, status: "PENDING", createdAt }  # 생성만
+reports/{reportId}                 { reporterId, targetType, targetId, wishId, reportedUserId, reason, status: "PENDING", createdAt }  # 생성만
 
 Storage
 wish_images/{uid}/{uuid}.jpg       # 로그인 read, 본인 write, image/* < 5MB

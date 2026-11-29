@@ -147,16 +147,24 @@ fun shouldReceiveResultAlert(
     }
 }
 
+// Votes and comments earn points separately, in either order:
+// the first vote and the first comment on a wish each earn their own reward.
+
 /** Points earned for a vote: only the first vote on a wish is rewarded (switching earns nothing). */
-fun votePointsFor(
-    delta: VoteDelta,
-    hasComment: Boolean,
-    voteRewardPoints: Int,
-    commentBonusPoints: Int
-): Int {
-    if (!delta.isFirstVote) return 0
-    return voteRewardPoints + if (hasComment) commentBonusPoints else 0
-}
+fun votePointsFor(delta: VoteDelta, voteRewardPoints: Int): Int =
+    if (delta.isFirstVote) voteRewardPoints.coerceAtLeast(0) else 0
+
+/**
+ * Points earned for a comment: only the first comment by a user on someone else's wish.
+ * [alreadyRewarded] covers earlier comments, including ones since deleted, so rewriting earns nothing.
+ * Authors earn nothing for commenting on their own wish (they cannot vote on it either).
+ */
+fun commentPointsFor(
+    wishAuthorId: String,
+    commenterId: String,
+    alreadyRewarded: Boolean,
+    commentRewardPoints: Int
+): Int = if (alreadyRewarded || isOwnWish(wishAuthorId, commenterId)) 0 else commentRewardPoints.coerceAtLeast(0)
 
 /** Whether a voter's choice matched the final result (Buy <-> BOUGHT, Bye <-> NOT_BOUGHT). */
 fun isVoteMatch(choice: VoteChoice, status: PurchaseStatus): Boolean = when (status) {

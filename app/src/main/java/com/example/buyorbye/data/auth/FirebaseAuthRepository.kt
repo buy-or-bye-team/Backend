@@ -1,21 +1,29 @@
 package com.example.buyorbye.data.auth
 
+import android.net.Uri
+import android.webkit.MimeTypeMap
 import com.example.buyorbye.data.model.NicknameDto
 import com.example.buyorbye.data.model.PointHistoryDto
 import com.example.buyorbye.data.model.UserDto
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Transaction
+import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageMetadata
+import com.google.firebase.storage.StorageReference
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import java.util.UUID
 
 class FirebaseAuthRepository(
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
-    private val db: FirebaseFirestore = FirebaseFirestore.getInstance()
+    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(),
+    private val storage: FirebaseStorage = FirebaseStorage.getInstance()
 ) {
     private val usersCollection = db.collection("users")
     private val nicknamesCollection = db.collection("nicknames")
@@ -29,36 +37,51 @@ class FirebaseAuthRepository(
     /**
      * 1. 이메일 & 비밀번호 회원가입
      * users/{uid} + 가입 축하 포인트(200P) 내역 + nicknames/{key} 예약을 하나의 트랜잭션으로 생성한다.
-     * 닉네임이 그 사이 선점되었다면 방금 만든 Auth 계정을 삭제해 롤백한다.
+     * profileImageUri가 있으면 Auth 계정 생성 직후 profile_images/{uid}/ 에 업로드하고 그 URL을 저장한다.
+     * (Storage 규칙상 로그인 후에만 업로드할 수 있어 가입 과정 안에서 처리한다.)
+     * 사진 업로드 실패 · 닉네임 선점 등으로 실패하면 방금 만든 Auth 계정과 업로드한 사진을 삭제해 롤백한다.
+     * 롤백 삭제는 네트워크 오류 등으로 실패할 수 있다. 이때 남은 Auth 계정(users 문서 없음)은
+     * 같은 이메일·비밀번호로 다시 가입하면 이어받아 가입을 마무리한다 (createOrResumeAuthUser).
      */
     suspend fun signUpWithEmail(
         email: String,
         password: String,
         nickname: String,
-        profileImageUrl: String = ""
+        profileImageUri: Uri? = null
     ): Result<UserDto> {
         return try {
             val trimmedNickname = nickname.trim()
             val nicknameKey = NicknamePolicy.requireKey(trimmedNickname)
+            // Checked before creating the Auth account so a non-image file needs no rollback.
+            val imageType = profileImageUri?.let { imageTypeOf(it) }
 
             // Auth 계정을 만들기 전에 한 번 확인해 불필요한 계정 생성/롤백을 줄인다.
             if (nicknamesCollection.document(nicknameKey).get().await().exists()) {
                 throw IllegalStateException(NicknamePolicy.ERROR_TAKEN)
             }
 
-            val authResult = auth.createUserWithEmailAndPassword(email, password).await()
-            val firebaseUser = authResult.user
-                ?: return Result.failure(Exception("Could not load the user after sign up."))
+            val firebaseUser = createOrResumeAuthUser(email, password)
 
-            val newUser = UserDto(
-                uid = firebaseUser.uid,
-                email = email,
-                nickname = trimmedNickname,
-                profileImageUrl = profileImageUrl,
-                points = WELCOME_POINTS
-            )
-
+            var uploadedImage: StorageReference? = null
             try {
+                // The user picked a photo, so a failed upload fails the sign-up instead of
+                // silently creating an account without it.
+                val profileImageUrl = if (profileImageUri != null && imageType != null) {
+                    val ref = newProfileImageRef(firebaseUser.uid, imageType)
+                    uploadedImage = ref
+                    uploadProfileImageOrThrow(ref, profileImageUri, imageType)
+                } else {
+                    ""
+                }
+
+                val newUser = UserDto(
+                    uid = firebaseUser.uid,
+                    email = email,
+                    nickname = trimmedNickname,
+                    profileImageUrl = profileImageUrl,
+                    points = WELCOME_POINTS
+                )
+
                 db.runTransaction { transaction ->
                     val nicknameRef = nicknamesCollection.document(nicknameKey)
                     val owner = transaction.get(nicknameRef).getString("uid")
@@ -67,12 +90,14 @@ class FirebaseAuthRepository(
                     }
                     createUserDocuments(transaction, newUser, nicknameKey)
                 }.await()
+
+                Result.success(newUser)
             } catch (e: Exception) {
+                // Delete the photo first: Storage rules only let the signed-in owner delete it.
+                uploadedImage?.let { ref -> runCatching { ref.delete().await() } }
                 runCatching { firebaseUser.delete().await() }
                 throw e
             }
-
-            Result.success(newUser)
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -240,6 +265,85 @@ class FirebaseAuthRepository(
         }
     }
 
+    /**
+     * 9. 프로필 사진 변경 — profile_images/{uid}/ 에 업로드 후 users/{uid}.profileImageUrl 갱신.
+     * 저장에 실패하면 방금 올린 사진을 지운다.
+     * 이전 사진은 지우지 않는다: 이미 작성한 위시·댓글의 authorProfileUrl이 그 URL을 계속 가리키기 때문.
+     * @return 새 프로필 사진 URL
+     */
+    suspend fun updateProfileImage(imageUri: Uri): Result<String> {
+        return try {
+            val uid = getCurrentUserId() ?: throw IllegalStateException("You are not signed in.")
+            val imageType = imageTypeOf(imageUri)
+
+            val newRef = newProfileImageRef(uid, imageType)
+            val newUrl = uploadProfileImageOrThrow(newRef, imageUri, imageType)
+            try {
+                usersCollection.document(uid).update("profileImageUrl", newUrl).await()
+            } catch (e: Exception) {
+                runCatching { newRef.delete().await() }
+                throw e
+            }
+
+            Result.success(newUrl)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Creates the Auth account, or resumes one left behind by an earlier sign-up whose rollback
+     * failed (e.g. offline): same email and password, but no users/{uid} profile yet.
+     * Any other existing account keeps the original "email already in use" error.
+     */
+    private suspend fun createOrResumeAuthUser(email: String, password: String): FirebaseUser {
+        try {
+            return auth.createUserWithEmailAndPassword(email, password).await().user
+                ?: throw IllegalStateException("Could not load the user after sign up.")
+        } catch (collision: FirebaseAuthUserCollisionException) {
+            val user = runCatching { auth.signInWithEmailAndPassword(email, password).await().user }
+                .getOrNull()
+                ?: throw collision
+            val hasProfile = try {
+                usersCollection.document(user.uid).get().await().exists()
+            } catch (e: Exception) {
+                auth.signOut()
+                throw e
+            }
+            if (hasProfile) {
+                auth.signOut()
+                throw collision
+            }
+            return user
+        }
+    }
+
+    /** The real MIME type of the picked file (JPEG, PNG, WebP, HEIC, ...). Non-images are rejected. */
+    private fun imageTypeOf(uri: Uri): String {
+        val type = runCatching { storage.app.applicationContext.contentResolver.getType(uri) }.getOrNull()
+            ?: MimeTypeMap.getFileExtensionFromUrl(uri.toString())
+                ?.takeIf { it.isNotBlank() }
+                ?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.lowercase()) }
+        return type?.lowercase()?.takeIf { it.startsWith("image/") }
+            ?: throw IllegalArgumentException(ERROR_NOT_AN_IMAGE)
+    }
+
+    private fun newProfileImageRef(uid: String, imageType: String): StorageReference {
+        val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(imageType) ?: "img"
+        return storage.reference.child("profile_images/$uid/${UUID.randomUUID()}.$extension")
+    }
+
+    private suspend fun uploadProfileImageOrThrow(ref: StorageReference, imageUri: Uri, imageType: String): String {
+        return try {
+            // Keep the original format; storage.rules accepts only image/* content types.
+            val metadata = StorageMetadata.Builder().setContentType(imageType).build()
+            ref.putFile(imageUri, metadata).await()
+            ref.downloadUrl.await().toString()
+        } catch (e: Exception) {
+            throw IllegalStateException(ERROR_PROFILE_UPLOAD, e)
+        }
+    }
+
     private fun createUserDocuments(transaction: Transaction, user: UserDto, nicknameKey: String) {
         val userRef = usersCollection.document(user.uid)
         val historyRef = userRef.collection("pointHistory").document()
@@ -275,5 +379,7 @@ class FirebaseAuthRepository(
 
     private companion object {
         const val WELCOME_POINTS = 200
+        const val ERROR_PROFILE_UPLOAD = "Could not upload the profile photo. Please try again."
+        const val ERROR_NOT_AN_IMAGE = "Please choose an image file for your profile photo."
     }
 }

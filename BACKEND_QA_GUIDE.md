@@ -157,11 +157,12 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 
 | ID | 시나리오 | 사전 조건 | 실행 절차 | 기대 결과 | 기대 DB 상태 | 결과 |
 |---|---|---|---|---|---|---|
-| CMT-01 | 댓글 작성 | – | `addComment(W2, B, "jisoo", content = "Go for it")` | `commentId` 반환 · `observeComments` 맨 아래에 표시 | `comments/{id}` 생성 · `W2.commentCount` +1 · B **+10P** `Commented` (W2 첫 댓글) · `users/B/commentRewards/W2` | |
+| CMT-01 | 댓글 작성 | – | `addComment(W2, B, "jisoo", content = "Go for it")` | `commentId` 반환 · `observeComments` 맨 아래에 표시 | `comments/{id}` 생성 · `W2.commentCount` +1 · B **+10P** `Commented` (W2 첫 댓글) · `users/B/commentRewards/W2 {wishId, usedAt}` | |
 | CMT-01b | 두 번째 댓글 | CMT-01 | `addComment(W2, B, ..., "One more")` | 성공 | 댓글 추가 · **포인트 없음** | |
 | CMT-01c | 삭제 후 재작성 | CMT-01, B가 W2 댓글을 모두 삭제 | `addComment(W2, B, ...)` | 성공 | **포인트 없음** (`commentRewards/W2` 유지) | |
+| CMT-01h | 기존 댓글 삭제 후 재작성 | 이 변경 전에 B가 W4에 댓글을 씀 (`commentRewards/W4` 없음) | B가 W4 댓글을 모두 삭제 → `addComment(W4, B, ...)` | 성공 | 삭제 시 `users/B/commentRewards/W4` 생성 · 재작성 시 **포인트 없음** | |
 | CMT-01g | 삭제 Undo | CMT-01, B가 첫 댓글 삭제 | `restoreComment(snapshot, B)` | 성공 · 댓글 복구 | `commentCount` 원래대로 · **포인트 없음** (포인트 내역에 `Commented` 1건 그대로) | |
-| CMT-01d | 본인 위시 댓글 | W2 작성자 A | `addComment(W2, A, ...)` | 성공 | **포인트 없음** | |
+| CMT-01d | 본인 위시 댓글 | W2 작성자 A | `addComment(W2, A, ...)` | 성공 | **포인트 없음** · `users/A/commentRewards/W2`는 생성됨 | |
 | CMT-01e | 댓글 먼저, 투표 나중 | C가 W3에 투표·댓글 없음 | `addComment(W3, C, ...)` → `voteWish(W3, C, Buy)` | `commentId` → `Result.success(10)` | C +10P `Commented` → +10P `Voted` (합계 +20P) | |
 | CMT-01f | 규칙: 지급 기록 보호 | CMT-01 | B가 `users/B/commentRewards/W2` 삭제 / C가 조회 | `PERMISSION_DENIED` | 변화 없음 | |
 | CMT-02 | 빈 댓글 | – | `addComment(..., content = "   ")` | `Please enter a comment.` | 변화 없음 | |

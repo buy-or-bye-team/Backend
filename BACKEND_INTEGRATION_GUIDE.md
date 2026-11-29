@@ -401,6 +401,7 @@ viewModelScope.launch {
   - 투표: 위시마다 **첫 투표만** +10P (`Voted`). Buy ↔ Bye 전환은 0P.
   - 댓글: **같은 사용자·위시 조합에서 첫 댓글 1회만** +10P (`Commented`). 투표 여부와 상관없습니다.
   - 첫 댓글을 지우고 다시 쓰거나, 삭제를 Undo(`restoreComment`)해도 다시 받지 않습니다. 본인 위시에 쓴 댓글은 0P입니다.
+  - 이 변경 전에 쓴 댓글(이전 정책에서 투표와 함께 +20P를 받은 경우 포함)도 남아 있으면 보상을 다시 받지 않고, 지운 뒤 다시 써도 받지 않습니다. 단, 이 변경 전에 이미 지워진 댓글은 확인할 수 없습니다.
   - 투표도 하고 첫 댓글도 쓰면 합계 +20P이고, 포인트 내역은 `Voted`와 `Commented` 두 건으로 남습니다. (`Voted and commented`는 더 이상 생기지 않습니다.)
 - `addComment`의 반환값은 그대로 `commentId`입니다. 적립된 포인트는 `observeCurrentUser` / `observePointHistory`에 반영됩니다.
 
@@ -528,7 +529,7 @@ nicknames/{nicknameKey}            { uid, nickname, createdAt }            # 누
 users/{uid}                        UserDto                                 # 로그인 사용자 read
   ├─ pointHistory/{id}             PointHistoryDto                         # 본인만
   ├─ userVotes/{wishId}            VoteDto                                 # 본인만
-  ├─ commentRewards/{wishId}       { wishId, rewardedAt }                  # 본인만, 생성만 (댓글 포인트 1회 지급 기록)
+  ├─ commentRewards/{wishId}       { wishId, usedAt }                      # 본인만, 생성만 (댓글 보상 자격 사용 기록)
   ├─ hiddenWishes/{wishId}         { wishId, hiddenAt }                    # 본인만
   ├─ reportedUsers/{authorUid}     { userId, reportedAt }                  # 본인만, 삭제 불가
   └─ alerts/{alertId}              AlertDto                                # 수신자만 read, isRead만 수정

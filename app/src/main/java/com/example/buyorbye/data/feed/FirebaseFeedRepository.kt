@@ -418,7 +418,8 @@ class FirebaseFeedRepository(
      * 7. 댓글 작성 (commentCount 동기화) — 투표와는 별개의 행동이다.
      * - 같은 사용자·위시 조합에서 첫 댓글 1회만 포인트 적립 ("Commented"). 투표 여부·순서와 무관
      * - 삭제 후 재작성, 삭제 Undo(restoreComment), 본인 위시 댓글은 적립하지 않는다
-     *   (지급 기록 users/{uid}/commentRewards/{wishId}는 댓글을 지워도 남는다)
+     *   (users/{uid}/commentRewards/{wishId} = "이 위시의 댓글 보상 자격을 사용함". 댓글을 쓰거나 지울 때
+     *   포인트 지급 여부와 상관없이 남기고, 지우지 않는다. 그래서 이 변경 전에 쓴 댓글도 지우는 순간 기록된다)
      * - 구매 결과 등록 후: 작성 불가
      * - 마감 후라도 결과 등록 전이면 작성 가능하고, 위시 작성자 본인도 작성 가능
      * - 볼 수 없는 Followers 글: 작성 불가
@@ -483,7 +484,8 @@ class FirebaseFeedRepository(
                     alreadyRewarded = hasEarlierComment || commentRewardSnap.exists(),
                     commentRewardPoints = commentRewardPoints
                 )
-                if (commentPoints > 0) {
+                // Record the used reward even when nothing was paid (an older comment exists, or own wish).
+                if (!commentRewardSnap.exists()) {
                     transaction.set(commentRewardRef, commentRewardRecord(wishId, now))
                 }
                 transaction.awardPoints(authorRef, commentPoints, REASON_COMMENTED)
@@ -549,10 +551,13 @@ class FirebaseFeedRepository(
         return try {
             val wishRef = wishesCollection.document(wishId)
             val commentRef = wishRef.collection("comments").document(commentId)
+            val commentRewardRef = usersCollection.document(authorId)
+                .collection("commentRewards").document(wishId)
 
             val snapshot = db.runTransaction { transaction ->
                 val wishSnap = transaction.get(wishRef)
                 val commentSnap = transaction.get(commentRef)
+                val commentRewardSnap = transaction.get(commentRewardRef)
                 val existing = commentSnap.toObject(CommentDto::class.java)
                     ?: throw IllegalStateException("Comment not found.")
 
@@ -572,6 +577,11 @@ class FirebaseFeedRepository(
                         wishRef,
                         mapOf("commentCount" to nextCount, "aiSummaryUpdatedAt" to 0L)
                     )
+                }
+                // Comments written before commentRewards existed have no record yet. Keep one so that
+                // deleting every comment and writing again does not earn the first-comment reward twice.
+                if (!commentRewardSnap.exists()) {
+                    transaction.set(commentRewardRef, commentRewardRecord(wishId, System.currentTimeMillis()))
                 }
 
                 DeletedCommentSnapshot(
@@ -841,8 +851,9 @@ class FirebaseFeedRepository(
     private suspend fun hasCommentBy(wishRef: DocumentReference, userId: String): Boolean =
         !wishRef.collection("comments").whereEqualTo("authorId", userId).limit(1).get().await().isEmpty
 
+    /** Marks the first-comment reward for this wish as used, whether or not points were paid. */
     private fun commentRewardRecord(wishId: String, now: Long): Map<String, Any> =
-        mapOf("wishId" to wishId, "rewardedAt" to now)
+        mapOf("wishId" to wishId, "usedAt" to now)
 
     private suspend fun fetchFollowingIds(userId: String): Set<String> =
         usersCollection.document(userId).get().await()

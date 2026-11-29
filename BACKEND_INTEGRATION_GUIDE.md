@@ -66,7 +66,7 @@ git show 06897b8:app/google-services.json > app/google-services.json
 | 용도 | 경로 | 업로드 API |
 |---|---|---|
 | 위시 이미지 | `wish_images/{userId}/{uuid}.{jpg|png|webp...}` | `FirebaseFeedRepository.uploadWishImage(userId, uri)` |
-| 프로필 이미지 (예약 경로) | `profile_images/{userId}/{fileName}` | 아직 업로드 API 없음 |
+| 프로필 이미지 | `profile_images/{userId}/{uuid}.{jpg|png|webp...}` | `signUpWithEmail(profileImageUri)` · `updateProfileImage(uri)`가 업로드 |
 
 `storage.rules` 정책:
 
@@ -252,7 +252,7 @@ data class NicknameDto(val uid: String = "", val nickname: String = "", val crea
 ```kotlin
 fun getCurrentFirebaseUser(): FirebaseUser?
 fun getCurrentUserId(): String?
-✏️ suspend fun signUpWithEmail(email: String, password: String, nickname: String, profileImageUrl: String = ""): Result<UserDto>
+✏️ suspend fun signUpWithEmail(email: String, password: String, nickname: String, profileImageUri: Uri? = null): Result<UserDto> // 🆕 URL 문자열 → 사진 Uri
 ✏️ suspend fun signInWithEmail(email: String, password: String): Result<UserDto>
 ✏️ suspend fun signInWithGoogle(idToken: String): Result<UserDto>
 fun signOut()
@@ -260,6 +260,7 @@ suspend fun updateFcmToken(token: String): Result<Unit>
 fun observeCurrentUser(): Flow<UserDto?>
 ✏️ suspend fun checkNickname(nickname: String): Result<Boolean>      // true = 사용 가능
 🆕 suspend fun updateNickname(newNickname: String): Result<String>   // 성공 시 저장된 닉네임
+🆕 suspend fun updateProfileImage(imageUri: Uri): Result<String>     // 성공 시 새 프로필 사진 URL
 ```
 
 ### 4-2. `FirebaseFeedRepository`
@@ -343,6 +344,13 @@ override suspend fun signUp(nickname: String, email: String, password: String): 
 - 확인 후 가입 버튼을 누르기 전에 다른 사람이 같은 닉네임을 가져갈 수 있습니다. 이때 `signUpWithEmail`이 `"This nickname is already taken."`로 실패하고 **Auth 계정은 자동 삭제**됩니다 → 화면에서 `NicknameCheckStatus`를 `Unavailable`로 되돌리고 재확인을 유도하세요.
 - 닉네임 변경 화면: `updateNickname(newNickname)` 한 번만 호출하면 새 닉네임 예약·이전 닉네임 해제·`users.nickname` 갱신이 원자적으로 처리됩니다. **`users` 문서의 `nickname`을 직접 `update` 하지 마세요** (보안 규칙에서 거부됩니다).
 - Google 첫 로그인은 표시 이름/이메일 기반으로 닉네임이 자동 배정됩니다. 원하면 이후 `updateNickname`으로 변경하도록 안내하세요.
+- 🆕 **프로필 사진**: 가입 화면에서 고른 사진의 `Uri`(Photo Picker 결과 등)를 `signUpWithEmail(..., profileImageUri = uri)`로 **그대로** 넘기세요. 직접 업로드하거나 `content://` 주소를 문자열로 저장하지 마세요(로그인 전에는 Storage 업로드가 규칙상 막혀 있고, 로컬 주소는 다른 기기에서 열리지 않습니다).
+  - 사진 업로드가 실패하면 **가입도 실패**합니다(`Could not upload the profile photo. Please try again.`). Auth 계정과 올라간 사진은 자동 삭제되므로 같은 이메일로 다시 시도하면 됩니다.
+  - 네트워크 오류 등으로 이 삭제까지 실패해 Auth 계정만 남을 수 있습니다. 이때도 **같은 이메일·비밀번호로 다시 가입하면 남은 계정을 이어받아 가입이 완료**됩니다. 다른 비밀번호로 가입하면 기존처럼 이메일 중복 오류가 납니다.
+  - JPEG·PNG·WebP 등 원본 형식 그대로 올라갑니다. 이미지가 아닌 파일은 `Please choose an image file for your profile photo.`로 실패합니다(계정 생성 전에 검사).
+  - 사진 없이 가입하려면 `profileImageUri`를 생략하세요.
+  - 가입 후 사진 변경은 `updateProfileImage(uri)`. **`users` 문서의 `profileImageUrl`을 직접 바꾸지 마세요.**
+  - 이미 작성한 위시·댓글의 `authorProfileUrl`은 작성 당시 값이라 사진을 바꿔도 그대로입니다. 그 URL이 깨지지 않도록 이전 사진은 Storage에서 지우지 않습니다.
 
 ### 5-2. 피드 · 정렬
 
@@ -497,7 +505,7 @@ UI에 그대로 노출해도 되는 영문 메시지입니다. (현재 타입화
 | 영역 | 메시지 |
 |---|---|
 | 닉네임 | `Nickname is required.` · `Nickname must be 2-10 characters.` · `Nickname cannot contain '/' or be a reserved name.` · `This nickname is already taken.` |
-| 인증 | `Sign in failed.` · `Google sign in failed.` · `User profile not found.` · `You are not signed in.` · `Could not load the user after sign up.` · `Could not assign a unique nickname. Please try again.` |
+| 인증 | `Sign in failed.` · `Google sign in failed.` · `User profile not found.` · `You are not signed in.` · `Could not load the user after sign up.` · `Could not assign a unique nickname. Please try again.` · `Could not upload the profile photo. Please try again.` · `Please choose an image file for your profile photo.` |
 | 위시 | `Wish not found.` · `Not enough points. (Balance: {n}P, required: {m}P)` · `You can only delete your own wishes.` |
 | 투표 | `Vote choice must be BUY or BYE.` · `Voting has ended for this wish.` · `Voting is closed because the result has been posted.` · `You cannot vote on your own wish.` |
 | 공개 범위 | `This wish is only visible to followers.` (투표 · 댓글 작성 · AI 요약) |
@@ -527,7 +535,7 @@ reports/{reportId}                 { reporterId, targetType, targetId, wishId, r
 
 Storage
 wish_images/{uid}/{uuid}.jpg       # 로그인 read, 본인 write, image/* < 5MB
-profile_images/{uid}/{file}        # (예약)
+profile_images/{uid}/{uuid}.{ext}  # 로그인 read, 본인 write, image/* < 5MB
 ```
 
 배포된 인덱스: `comments`(컬렉션 그룹) `authorId` 단일 필드 + `authorId ASC, createdAt DESC`, `wishes` `authorId ASC, createdAt DESC`.

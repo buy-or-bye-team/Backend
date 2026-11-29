@@ -61,6 +61,14 @@ export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # Windows Git B
 | AUTH-13 | 기존 계정 예약 마이그레이션 | `nicknames` 없이 `users`만 있는 레거시 계정 | 해당 계정으로 로그인 | 로그인 성공 | `nicknames/{key}` 자동 생성 (이미 타인 예약 시 건너뜀) | |
 | AUTH-14 | 규칙: 닉네임 직접 수정 차단 | A 로그인 | 클라이언트에서 `users/A`의 `nickname`만 직접 `update` | `PERMISSION_DENIED` | 변화 없음 | |
 | AUTH-15 | 규칙: 닉네임 목록 조회 차단 | 로그아웃 | `nicknames` 컬렉션 `get()` (list) | `PERMISSION_DENIED` | – | |
+| AUTH-16 | 프로필 사진과 함께 가입 | 갤러리 사진 선택 | `signUpWithEmail(email, pw, "pia", profileImageUri = uri)` | `UserDto.profileImageUrl` = `https://firebasestorage...` | Storage `profile_images/{uid}/{uuid}.jpg` 생성 · `users/{uid}.profileImageUrl` 동일 URL · 다른 기기에서도 사진 표시 | |
+| AUTH-17 | 사진 업로드 실패 시 가입 실패 | 오프라인 전환 또는 5MB 이상 사진 | AUTH-16과 동일 | `Result.failure` `Could not upload the profile photo. Please try again.` | **Authentication에 새 계정이 남지 않음** · `users`·`nicknames` 생성 안 됨 · Storage에 사진 없음 · 같은 이메일로 재가입 가능 | |
+| AUTH-18 | 사진 없이 가입 | – | `profileImageUri` 생략 | 가입 성공 | `profileImageUrl = ""` | |
+| AUTH-19 | 프로필 사진 변경 | AUTH-16 | `updateProfileImage(새 uri)` | 새 URL 반환 | `users/{uid}.profileImageUrl` 갱신 · **이전 사진은 Storage에 남음** (기존 위시·댓글의 `authorProfileUrl`이 계속 표시됨) | |
+| AUTH-20 | PNG/WebP 사진 | PNG 또는 WebP 사진 선택 | AUTH-16과 동일 | 가입 성공 · 사진 정상 표시 | Storage 파일 확장자·Content-Type이 원본과 같음 (`.png` / `image/png`) | |
+| AUTH-21 | 이미지가 아닌 파일 | PDF 등 선택 | AUTH-16과 동일 | `Please choose an image file for your profile photo.` | Authentication에 계정이 만들어지지 않음 | |
+| AUTH-22 | 롤백 실패 후 재가입 | Authentication에만 계정이 있고 `users` 문서 없음 (콘솔에서 `users` 문서 삭제로 재현) | 같은 이메일·비밀번호로 `signUpWithEmail` | 가입 성공 (같은 uid) | `users`·`nicknames`·포인트 내역 생성 | |
+| AUTH-22b | 기존 회원 이메일로 가입 | AUTH-01 계정 | 같은 이메일, 같거나 다른 비밀번호로 `signUpWithEmail` | 이메일 중복 오류 · 로그인 상태 아님 | 변화 없음 | |
 
 ## 2. 피드 / 6종 정렬
 

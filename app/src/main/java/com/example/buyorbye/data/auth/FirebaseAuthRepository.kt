@@ -28,7 +28,7 @@ class FirebaseAuthRepository(
 
     /**
      * 1. 이메일 & 비밀번호 회원가입
-     * users/{uid} + 가입 축하 포인트(100P) 내역 + nicknames/{key} 예약을 하나의 트랜잭션으로 생성한다.
+     * users/{uid} + 가입 축하 포인트(200P) 내역 + nicknames/{key} 예약을 하나의 트랜잭션으로 생성한다.
      * 닉네임이 그 사이 선점되었다면 방금 만든 Auth 계정을 삭제해 롤백한다.
      */
     suspend fun signUpWithEmail(
@@ -274,6 +274,6 @@ class FirebaseAuthRepository(
     }
 
     private companion object {
-        const val WELCOME_POINTS = 100
+        const val WELCOME_POINTS = 200
     }
 }

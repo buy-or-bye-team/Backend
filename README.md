@@ -58,4 +58,4 @@
 | `endingAlerts.test.js` | ENDING 알림 대상과 문구 |
 | `commentSummary.test.js` | AI 요약 권한, 캐시, 쿨다운, 프롬프트, OpenAI 실패 처리 |
 
-통합 테스트 결과: **490 JVM tests passed**, 회귀 테스트와 실기기 UAT 진행. 수동 시나리오는 [BACKEND_QA_GUIDE.md](BACKEND_QA_GUIDE.md)에 있습니다.
+회귀 테스트와 실기기 UAT를 진행했습니다. 수동 시나리오는 [BACKEND_QA_GUIDE.md](BACKEND_QA_GUIDE.md)에 있습니다.
